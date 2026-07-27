@@ -1,4 +1,4 @@
-package com.example.helloapp;
+package top.mlyr.subscreen;
 
 import android.content.Context;
 import android.hardware.display.DisplayManager;
@@ -72,9 +72,9 @@ public class MainActivity extends AppCompatActivity {
 
     private void enumerateAndDraw() {
         logBuilder.setLength(0);
-        appendLog("=== HelloApp LSPosed Module ===");
+        appendLog("=== SubDashboard ===");
         appendLog("Hook target: system_server (android)");
-        appendLog("Hook class: com.example.helloapp.SubscreenHook");
+        appendLog("Hook class: top.mlyr.subscreen.SubscreenHook");
         appendLog("Methods: addWindowBegin / hasPermission (type=2037 only)");
         appendLog("");
         appendLog("--- Display 枚举 ---");
