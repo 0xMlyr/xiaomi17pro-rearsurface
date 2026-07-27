@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string-array name="xposed_scope">
-        <!-- system_server -->
         <item>android</item>
+        <item>com.miui.home</item>
     </string-array>
 </resources>
