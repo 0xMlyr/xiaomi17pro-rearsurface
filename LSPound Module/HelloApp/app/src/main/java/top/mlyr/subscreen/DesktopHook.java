@@ -10,6 +10,7 @@ import android.os.HandlerThread;
 import android.os.Looper;
 import android.view.Display;
 import android.view.Gravity;
+import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.LinearLayout;
@@ -32,6 +33,8 @@ import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 public class DesktopHook implements IXposedHookLoadPackage {
+
+    private static final boolean USE_EXPERIMENTAL = false;
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) throws Throwable {
@@ -70,7 +73,11 @@ public class DesktopHook implements IXposedHookLoadPackage {
             }
             if (rearDisplay == null) return;
 
-            new DashboardPresentation(context, rearDisplay).show();
+            if (USE_EXPERIMENTAL) {
+                new ExperimentalPresentation(context, rearDisplay).show();
+            } else {
+                new DashboardPresentation(context, rearDisplay).show();
+            }
             XposedBridge.log("SubDashboard attached");
         } catch (Throwable t) {
             XposedBridge.log("SubDashboard error: " + t.getClass().getSimpleName());
@@ -115,11 +122,6 @@ public class DesktopHook implements IXposedHookLoadPackage {
             root.setOrientation(LinearLayout.VERTICAL);
             root.setGravity(Gravity.CENTER);
             root.setBackgroundColor(0xFF000000);
-
-            android.graphics.drawable.GradientDrawable border = new android.graphics.drawable.GradientDrawable();
-            border.setColor(0xFF000000);
-            border.setStroke(2, 0xFFFF0000);
-            root.setBackground(border);
             int pad = dpToPx(ctx, 16);
             root.setPadding(pad, pad, pad, pad);
 
@@ -392,6 +394,153 @@ public class DesktopHook implements IXposedHookLoadPackage {
                 workerThread.quitSafely();
             }
             super.dismiss();
+        }
+    }
+
+    private static class ExperimentalPresentation extends Presentation {
+
+        ExperimentalPresentation(Context outerContext, Display display) {
+            super(outerContext, display);
+        }
+
+        @Override
+        protected void onCreate(Bundle savedInstanceState) {
+            super.onCreate(savedInstanceState);
+
+            Context ctx = getContext();
+            Display display = getDisplay();
+            int w = display.getWidth();
+            int h = display.getHeight();
+
+            Window window = getWindow();
+            if (window != null) {
+                window.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
+                        WindowManager.LayoutParams.MATCH_PARENT);
+            }
+
+            android.widget.FrameLayout root = new android.widget.FrameLayout(ctx);
+            root.setBackgroundColor(0xFF000000);
+            root.setLayoutParams(new android.widget.FrameLayout.LayoutParams(
+                    android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                    android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+
+            android.view.DisplayCutout cutout = display.getCutout();
+            if (cutout != null) {
+                for (android.graphics.Rect r : cutout.getBoundingRects()) {
+                    View hole = new View(ctx);
+                    hole.setBackground(createStrokeDrawable(0, 0xFFFF0000, 5));
+                    android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(
+                            r.width(), r.height());
+                    lp.leftMargin = r.left;
+                    lp.topMargin = r.top;
+                    root.addView(hole, lp);
+                }
+            }
+
+            addCornerOutline(root,
+                    display.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_LEFT),
+                    display.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_RIGHT),
+                    display.getRoundedCorner(android.view.RoundedCorner.POSITION_BOTTOM_RIGHT),
+                    display.getRoundedCorner(android.view.RoundedCorner.POSITION_BOTTOM_LEFT),
+                    w, h);
+
+            TextView txt = new TextView(ctx);
+            txt.setText("904x572\ncutout left");
+            txt.setTextColor(0x80FFFFFF);
+            txt.setTextSize(20);
+            txt.setGravity(Gravity.CENTER);
+            android.widget.FrameLayout.LayoutParams tlp = new android.widget.FrameLayout.LayoutParams(
+                    android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                    android.widget.FrameLayout.LayoutParams.WRAP_CONTENT);
+            tlp.gravity = Gravity.CENTER;
+            root.addView(txt, tlp);
+
+            int leftInset = cutout != null ? cutout.getSafeInsetLeft() : 0;
+            android.view.RoundedCorner tr = display.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_RIGHT);
+            android.view.RoundedCorner br = display.getRoundedCorner(android.view.RoundedCorner.POSITION_BOTTOM_RIGHT);
+            int cornerSafeTop = tr != null ? tr.getCenter().y : 0;
+            int cornerSafeBot = br != null ? br.getCenter().y : h;
+
+            int margin = dpToPx(ctx, 4);
+            int safeLeft = leftInset + margin;
+            int safeTop = cornerSafeTop + margin;
+            int safeRight = w - margin;
+            int safeBottom = cornerSafeBot - margin;
+
+            View safeRect = new View(ctx);
+            safeRect.setBackground(createStrokeDrawable(0x2200FF00, 0xFF00FF00, 5));
+            android.widget.FrameLayout.LayoutParams slp = new android.widget.FrameLayout.LayoutParams(
+                    safeRight - safeLeft, safeBottom - safeTop);
+            slp.leftMargin = safeLeft;
+            slp.topMargin = safeTop;
+            root.addView(safeRect, slp);
+
+            setContentView(root);
+        }
+
+        private android.graphics.drawable.Drawable createStrokeDrawable(
+                int fillColor, int strokeColor, int strokeWidth) {
+            android.graphics.drawable.GradientDrawable d = new android.graphics.drawable.GradientDrawable();
+            d.setColor(fillColor);
+            d.setStroke(strokeWidth, strokeColor);
+            return d;
+        }
+
+        private void addCornerOutline(android.widget.FrameLayout root,
+                android.view.RoundedCorner tl, android.view.RoundedCorner tr,
+                android.view.RoundedCorner br, android.view.RoundedCorner bl,
+                int displayW, int displayH) {
+            android.view.RoundedCorner[] corners = {tl, tr, br, bl};
+            float density = getContext().getResources().getDisplayMetrics().density;
+            int strokeW = (int) (5 * density);
+            for (android.view.RoundedCorner rc : corners) {
+                if (rc == null) continue;
+                int r = rc.getRadius();
+                if (r <= 0) continue;
+                android.graphics.Point c = rc.getCenter();
+                if (c == null) continue;
+
+                View arc = new View(getContext()) {
+                    @Override
+                    protected void onDraw(android.graphics.Canvas canvas) {
+                        android.graphics.Paint p = new android.graphics.Paint();
+                        p.setStyle(android.graphics.Paint.Style.STROKE);
+                        p.setStrokeWidth(strokeW);
+                        p.setColor(0xFFFF0000);
+                        p.setAntiAlias(true);
+                        p.setPathEffect(new android.graphics.DashPathEffect(
+                                new float[]{10 * density, 10 * density}, 0));
+
+                        android.graphics.Path path = new android.graphics.Path();
+                        int px = r, py = r;
+                        float startAngle = 0;
+
+                        switch (rc.getPosition()) {
+                            case android.view.RoundedCorner.POSITION_TOP_LEFT:
+                                startAngle = 180; break;
+                            case android.view.RoundedCorner.POSITION_TOP_RIGHT:
+                                startAngle = 270; break;
+                            case android.view.RoundedCorner.POSITION_BOTTOM_RIGHT:
+                                startAngle = 0; break;
+                            case android.view.RoundedCorner.POSITION_BOTTOM_LEFT:
+                                startAngle = 90; break;
+                        }
+                        android.graphics.RectF oval = new android.graphics.RectF(
+                                px - r, py - r, px + r, py + r);
+                        path.arcTo(oval, startAngle, 90);
+                        canvas.drawPath(path, p);
+                    }
+                };
+                android.widget.FrameLayout.LayoutParams alp = new android.widget.FrameLayout.LayoutParams(
+                        r * 2, r * 2);
+                alp.leftMargin = c.x - r;
+                alp.topMargin = c.y - r;
+                root.addView(arc, alp);
+            }
+        }
+
+        private int dpToPx(Context ctx, int dp) {
+            return (int) (dp * ctx.getResources().getDisplayMetrics().density);
         }
     }
 }
