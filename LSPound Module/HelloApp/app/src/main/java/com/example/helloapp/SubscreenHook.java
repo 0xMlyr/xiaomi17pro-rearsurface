@@ -2,7 +2,6 @@ package com.example.helloapp;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
-import java.lang.reflect.Field;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -106,11 +105,30 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                         int.class, int.class, layoutParamsClass,
                         new XC_MethodHook() {
                             @Override
-                            protected void beforeHookedMethod(MethodHookParam param) {
-                                log(">>> addWindowBegin CALLED pid=" + param.args[0]
-                                        + " uid=" + param.args[1]
-                                        + " type=" + ((android.view.WindowManager.LayoutParams) param.args[2]).type);
-                                param.setResult(false);
+                            protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                                int pid = (int) param.args[0];
+                                int uid = (int) param.args[1];
+                                android.view.WindowManager.LayoutParams attrs =
+                                        (android.view.WindowManager.LayoutParams) param.args[2];
+                                int type = attrs.type;
+
+                                if (type != 2037) {
+                                    return; // TYPE_PRESENTATION 以外的不干预
+                                }
+
+                                int displayId = -1;
+                                try {
+                                    java.lang.reflect.Field f = attrs.getClass().getDeclaredField("mDisplayId");
+                                    f.setAccessible(true);
+                                    displayId = (int) f.get(attrs);
+                                } catch (Throwable ignored) {}
+
+                                if (displayId <= 0 || displayId == 1) {
+                                    log(">>> addWindowBegin BYPASS pid=" + pid
+                                            + " uid=" + uid + " type=" + type
+                                            + " displayId=" + displayId);
+                                    param.setResult(false);
+                                }
                             }
                         });
                 log("Step6 OK: addWindowBegin hooked.");
@@ -118,18 +136,26 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                 log("Step6: addWindowBegin NOT overridden (using default) - this means no extra check.");
             }
 
-            // Step 7: Hook hasPermission
+            // Step 7: Hook hasPermission (independent check after addWindowBegin)
             log("Step7: Hooking hasPermission...");
             try {
                 XposedHelpers.findAndHookMethod(implClass, "hasPermission",
                         String.class, int.class, int.class, int.class,
                         new XC_MethodHook() {
                             @Override
-                            protected void beforeHookedMethod(MethodHookParam param) {
-                                log(">>> hasPermission CALLED pkg=" + param.args[0]
-                                        + " type=" + param.args[1]
-                                        + " displayId=" + param.args[2]
-                                        + " pid=" + param.args[3]);
+                            protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                                String pkg = (String) param.args[0];
+                                int type = (int) param.args[1];
+                                int displayId = (int) param.args[2];
+                                int pid = (int) param.args[3];
+
+                                if (type != 2037 || displayId != 1) {
+                                    return;
+                                }
+
+                                log(">>> hasPermission BYPASS pkg=" + pkg
+                                        + " type=" + type + " displayId=" + displayId
+                                        + " pid=" + pid);
                                 param.setResult(true);
                             }
                         });

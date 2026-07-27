@@ -75,7 +75,7 @@ public class MainActivity extends AppCompatActivity {
         appendLog("=== HelloApp LSPosed Module ===");
         appendLog("Hook target: system_server (android)");
         appendLog("Hook class: com.example.helloapp.SubscreenHook");
-        appendLog("Methods: addWindowBegin / hasPermission");
+        appendLog("Methods: addWindowBegin / hasPermission (type=2037 only)");
         appendLog("");
         appendLog("--- Display 枚举 ---");
         Display[] displays = displayManager.getDisplays();
