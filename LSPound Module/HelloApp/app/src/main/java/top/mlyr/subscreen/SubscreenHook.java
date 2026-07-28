@@ -99,15 +99,16 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                             protected void afterHookedMethod(MethodHookParam param) {
                                 if (cachedPms == null) {
                                     cachedPms = param.thisObject;
-                                    new android.os.Handler(android.os.Looper.getMainLooper())
-                                            .postDelayed(() -> registerCommandReceiver(), 2000);
-                                    XposedBridge.log("SubscreenHook: PMS captured, receiver registered");
+                                    XposedBridge.log("SubscreenHook: PMS captured");
                                 }
                             }
                         });
             } catch (Throwable t) {
                 XposedBridge.log("SubscreenHook: PMS init FAILED: " + t.getClass().getSimpleName());
             }
+
+            new android.os.Handler(android.os.Looper.getMainLooper())
+                    .postDelayed(() -> registerCommandReceiver(), 5000);
 
         } catch (Throwable ignored) {}
     }

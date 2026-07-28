@@ -66,7 +66,7 @@ public class DesktopHook implements IXposedHookLoadPackage {
 
             Display rearDisplay = null;
             for (Display d : dm.getDisplays()) {
-                if (d.getDisplayId() != Display.DEFAULT_DISPLAY) {
+                if (d.getDisplayId() == 1) {
                     rearDisplay = d;
                     break;
                 }
@@ -97,7 +97,7 @@ public class DesktopHook implements IXposedHookLoadPackage {
         private HandlerThread workerThread;
         private Handler workerHandler;
         private volatile boolean screenOn;
-        private boolean refreshing;
+        private volatile boolean refreshing;
 
         DashboardPresentation(Context outerContext, Display display) {
             super(outerContext, display);
