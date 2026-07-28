@@ -8,6 +8,8 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 public class SubscreenHook implements IXposedHookLoadPackage {
 
+    private static Object cachedPms;
+
     static {
         XposedBridge.log("SubscreenHook loaded successfully");
     }
@@ -85,6 +87,66 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                         });
             } catch (NoSuchMethodError ignored) {}
 
+            try {
+                Class<?> pmsClass = XposedHelpers.findClass(
+                        "com.android.server.power.PowerManagerService",
+                        lpparam.classLoader);
+
+                XposedHelpers.findAndHookMethod(pmsClass, "handleDualScreenCoverEvent",
+                        boolean.class, int.class, String.class, int.class,
+                        new XC_MethodHook() {
+                            @Override
+                            protected void afterHookedMethod(MethodHookParam param) {
+                                if (cachedPms == null) {
+                                    cachedPms = param.thisObject;
+                                    new android.os.Handler(android.os.Looper.getMainLooper())
+                                            .postDelayed(() -> registerCommandReceiver(), 2000);
+                                    XposedBridge.log("SubscreenHook: PMS captured, receiver registered");
+                                }
+                            }
+                        });
+            } catch (Throwable t) {
+                XposedBridge.log("SubscreenHook: PMS init FAILED: " + t.getClass().getSimpleName());
+            }
+
+        } catch (Throwable ignored) {}
+    }
+
+    private static void registerCommandReceiver() {
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Object atObj = at.getMethod("currentActivityThread").invoke(null);
+            android.content.Context ctx = (android.content.Context)
+                    at.getMethod("getSystemContext").invoke(atObj);
+            if (ctx == null) return;
+
+            android.content.IntentFilter filter = new android.content.IntentFilter();
+            filter.addAction("top.mlyr.subscreen.WAKE");
+            filter.addAction("top.mlyr.subscreen.SLEEP");
+
+            ctx.registerReceiver(new android.content.BroadcastReceiver() {
+                @Override
+                public void onReceive(android.content.Context c, android.content.Intent intent) {
+                    String action = intent.getAction();
+                    try {
+                        java.lang.reflect.Field bsf = cachedPms.getClass()
+                                .getDeclaredField("mBinderService");
+                        bsf.setAccessible(true);
+                        Object bs = bsf.get(cachedPms);
+
+                        if ("top.mlyr.subscreen.WAKE".equals(action)) {
+                            XposedHelpers.callMethod(bs, "wakeUpWithDisplayId",
+                                    android.os.SystemClock.uptimeMillis(), 5,
+                                    "android.policy:KEY", "subscreen", 1);
+                        } else if ("top.mlyr.subscreen.SLEEP".equals(action)) {
+                            XposedHelpers.callMethod(bs, "goToSleepWithDisplayId",
+                                    1, android.os.SystemClock.uptimeMillis(), 5, 0);
+                        }
+                    } catch (Throwable t) {
+                        XposedBridge.log("SubscreenHook: cmd FAILED: " + t.getMessage());
+                    }
+                }
+            }, filter, android.content.Context.RECEIVER_EXPORTED);
         } catch (Throwable ignored) {}
     }
 }

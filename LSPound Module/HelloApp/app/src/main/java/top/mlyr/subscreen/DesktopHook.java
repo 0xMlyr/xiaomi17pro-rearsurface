@@ -97,6 +97,7 @@ public class DesktopHook implements IXposedHookLoadPackage {
         private HandlerThread workerThread;
         private Handler workerHandler;
         private volatile boolean screenOn;
+        private boolean refreshing;
 
         DashboardPresentation(Context outerContext, Display display) {
             super(outerContext, display);
@@ -168,6 +169,7 @@ public class DesktopHook implements IXposedHookLoadPackage {
                         boolean wasOn = screenOn;
                         screenOn = getDisplay().getState() == Display.STATE_ON;
                         if (!wasOn && screenOn) startRefreshLoops();
+                        if (!screenOn) refreshing = false;
                     }
                 }, mainHandler);
             }
@@ -176,6 +178,8 @@ public class DesktopHook implements IXposedHookLoadPackage {
         }
 
         private void startRefreshLoops() {
+            if (refreshing) return;
+            refreshing = true;
             workerHandler.post(() -> refreshMemInfo());
             workerHandler.post(() -> refreshThermal());
             workerHandler.post(() -> refreshCpuLoop());
