@@ -35,6 +35,8 @@ android {
 
 dependencies {
     compileOnly(files("libs/xposed-api-stubs.jar"))
+    implementation(libs.appcompat)
+    implementation(libs.material)
     testImplementation(libs.junit)
     androidTestImplementation(libs.espresso.core)
     androidTestImplementation(libs.ext.junit)

@@ -3,6 +3,7 @@ package top.mlyr.subscreen;
 import android.app.Presentation;
 import android.content.Context;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.hardware.display.DisplayManager;
 import android.os.Bundle;
 import android.os.Handler;
@@ -13,6 +14,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -86,6 +88,15 @@ public class DesktopHook implements IXposedHookLoadPackage {
 
     private static class DashboardPresentation extends Presentation {
 
+        // M3 dark palette (for rear display: dark surface, light text)
+        private static final int CLR_SURFACE         = 0xFF1C1B1F;
+        private static final int CLR_SURFACE_VARIANT = 0xFF2B2930;
+        private static final int CLR_ON_SURFACE      = 0xFFE6E1E5;
+        private static final int CLR_ON_SURFACE_VAR  = 0xFFCAC4D0;
+        private static final int CLR_PRIMARY         = 0xFFD0BCFF;
+        private static final int CLR_PRIMARY_CONTAINER = 0xFF4F378B;
+        private static final int CLR_OUTLINE         = 0xFF938F99;
+
         private TextView timeView;
         private TextView cpuView;
         private TextView tempView;
@@ -118,38 +129,58 @@ public class DesktopHook implements IXposedHookLoadPackage {
 
             Context ctx = getContext();
             mainHandler = new Handler(Looper.getMainLooper());
+            int density = (int) ctx.getResources().getDisplayMetrics().density;
+            int pad = dpToPx(ctx, 12);
 
-            LinearLayout root = new LinearLayout(ctx);
-            root.setOrientation(LinearLayout.VERTICAL);
-            root.setGravity(Gravity.CENTER);
-            root.setBackgroundColor(0xFF000000);
-            int pad = dpToPx(ctx, 16);
-            root.setPadding(pad, pad, pad, pad);
+            FrameLayout root = new FrameLayout(ctx);
+            root.setBackgroundColor(CLR_SURFACE);
+            root.setClipToPadding(false);
+
+            LinearLayout mainCol = new LinearLayout(ctx);
+            mainCol.setOrientation(LinearLayout.VERTICAL);
+            mainCol.setPadding(pad, dpToPx(ctx, 20), pad, pad);
 
             timeView = new TextView(ctx);
-            timeView.setTextColor(0xFFFFFFFF);
-            timeView.setTextSize(36);
-            timeView.setTypeface(null, Typeface.BOLD);
+            timeView.setTextColor(CLR_ON_SURFACE);
+            timeView.setTextSize(dpToPx(ctx, 16));
+            timeView.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+            timeView.setLetterSpacing(-0.02f);
             timeView.setText(new SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(new Date()));
             timeView.setGravity(Gravity.CENTER);
-            root.addView(timeView, matchWrapLP());
+            mainCol.addView(timeView, matchWrapLP());
 
-            cpuView = addMetricRow(ctx, root, "CPU", "---");
-            tempView = addMetricRow(ctx, root, "TEMP", "---");
-            memView = addMetricRow(ctx, root, "RAM", "---");
-            swapView = addMetricRow(ctx, root, "SWAP", "---");
-            ipView = addMetricRow(ctx, root, "IP", "---");
+            View divider = new View(ctx);
+            divider.setBackgroundColor(CLR_OUTLINE);
+            LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dpToPx(ctx, 1));
+            divLp.topMargin = dpToPx(ctx, 12);
+            divLp.bottomMargin = dpToPx(ctx, 8);
+            mainCol.addView(divider, divLp);
 
-            LinearLayout.LayoutParams spacer = new LinearLayout.LayoutParams(
+            cpuView = addMetricCard(ctx, mainCol, "CPU", "---");
+            tempView = addMetricCard(ctx, mainCol, "Temperature", "---");
+            memView = addMetricCard(ctx, mainCol, "RAM", "---");
+            swapView = addMetricCard(ctx, mainCol, "SWAP", "---");
+            ipView = addMetricCard(ctx, mainCol, "Public IP", "---");
+
+            View flexSpacer = new View(ctx);
+            LinearLayout.LayoutParams spacerLp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.0f);
-            root.addView(new TextView(ctx), spacer);
+            mainCol.addView(flexSpacer, spacerLp);
 
             TextView label = new TextView(ctx);
             label.setText("SubDashboard");
-            label.setTextColor(0xFF00E676);
-            label.setTextSize(12);
+            label.setTextColor(CLR_PRIMARY);
+            label.setTextSize(dpToPx(ctx, 5));
+            label.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            label.setLetterSpacing(0.03f);
             label.setGravity(Gravity.CENTER);
-            root.addView(label, matchWrapLP());
+            label.setPadding(0, dpToPx(ctx, 8), 0, 0);
+            mainCol.addView(label, matchWrapLP());
+
+            root.addView(mainCol, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT));
 
             setContentView(root);
 
@@ -175,6 +206,55 @@ public class DesktopHook implements IXposedHookLoadPackage {
             }
 
             if (screenOn) startRefreshLoops();
+        }
+
+        private TextView addMetricCard(Context ctx, LinearLayout parent, String label, String value) {
+            int padH = dpToPx(ctx, 12);
+            int padV = dpToPx(ctx, 8);
+
+            FrameLayout card = new FrameLayout(ctx);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setShape(GradientDrawable.RECTANGLE);
+            bg.setCornerRadius(dpToPx(ctx, 10));
+            bg.setColor(CLR_SURFACE_VARIANT);
+            card.setBackground(bg);
+            card.setPadding(padH, padV, padH, padV);
+            card.setClipToPadding(true);
+
+            LinearLayout row = new LinearLayout(ctx);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+
+            TextView labelView = new TextView(ctx);
+            labelView.setText(label);
+            labelView.setTextColor(CLR_ON_SURFACE_VAR);
+            labelView.setTextSize(dpToPx(ctx, 5));
+            labelView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            row.addView(labelView, new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f));
+
+            TextView valueView = new TextView(ctx);
+            valueView.setText(value);
+            valueView.setTextColor(CLR_ON_SURFACE);
+            valueView.setTextSize(dpToPx(ctx, 6));
+            valueView.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+            valueView.setGravity(Gravity.END);
+            valueView.setMinWidth(dpToPx(ctx, 30));
+            row.addView(valueView, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT));
+
+            card.addView(row, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT));
+
+            LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            cardLp.topMargin = dpToPx(ctx, 6);
+            parent.addView(card, cardLp);
+
+            return valueView;
         }
 
         private void startRefreshLoops() {
@@ -351,35 +431,6 @@ public class DesktopHook implements IXposedHookLoadPackage {
                 return ip != null && !ip.isEmpty() ? ip : null;
             } catch (Throwable ignored) {}
             return null;
-        }
-
-        private TextView addMetricRow(Context ctx, LinearLayout parent, String label, String value) {
-            LinearLayout row = new LinearLayout(ctx);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            rowLp.topMargin = dpToPx(ctx, 4);
-
-            TextView labelView = new TextView(ctx);
-            labelView.setText(label);
-            labelView.setTextColor(0xFF757575);
-            labelView.setTextSize(12);
-            labelView.setTypeface(null, Typeface.BOLD);
-            row.addView(labelView, new LinearLayout.LayoutParams(
-                    dpToPx(ctx, 50), LinearLayout.LayoutParams.WRAP_CONTENT));
-
-            TextView valueView = new TextView(ctx);
-            valueView.setText(value);
-            valueView.setTextColor(0xFFFFFFFF);
-            valueView.setTextSize(14);
-            valueView.setTypeface(Typeface.MONOSPACE);
-            valueView.setGravity(Gravity.END);
-            row.addView(valueView, new LinearLayout.LayoutParams(
-                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f));
-
-            parent.addView(row, rowLp);
-            return valueView;
         }
 
         private LinearLayout.LayoutParams matchWrapLP() {

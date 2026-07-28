@@ -1,47 +1,141 @@
 package top.mlyr.subscreen;
 
-import android.app.Activity;
 import android.content.Intent;
+import android.graphics.Typeface;
 import android.os.Bundle;
 import android.view.Gravity;
-import android.widget.Button;
-import android.widget.LinearLayout;
-import android.widget.TextView;
-import android.widget.Toast;
+import android.view.View;
 
-public class MainActivity extends Activity {
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
+
+import com.google.android.material.button.MaterialButton;
+import com.google.android.material.card.MaterialCardView;
+import com.google.android.material.snackbar.Snackbar;
+import com.google.android.material.textview.MaterialTextView;
+
+public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setGravity(Gravity.CENTER);
-        root.setPadding(64, 64, 64, 64);
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        WindowInsetsControllerCompat controller =
+                new WindowInsetsControllerCompat(getWindow(), getWindow().getDecorView());
+        controller.setAppearanceLightStatusBars(true);
 
-        TextView title = new TextView(this);
-        title.setText("SubDashboard\nBack Screen Control");
-        title.setTextSize(18);
-        title.setGravity(Gravity.CENTER);
-        root.addView(title);
+        MaterialCardView card = new MaterialCardView(this);
+        card.setRadius(dpToPx(24));
+        card.setCardElevation(0);
+        card.setStrokeWidth(dpToPx(1));
+        card.setStrokeColor(0xFFE0E0E0);
+        card.setContentPadding(dpToPx(24), dpToPx(32), dpToPx(24), dpToPx(24));
+        int cardMargin = dpToPx(16);
+        MaterialCardView.LayoutParams cardLp = new MaterialCardView.LayoutParams(
+                MaterialCardView.LayoutParams.MATCH_PARENT,
+                MaterialCardView.LayoutParams.WRAP_CONTENT);
+        cardLp.setMargins(cardMargin, cardMargin, cardMargin, cardMargin);
+        card.setLayoutParams(cardLp);
 
-        Button btnSleep = new Button(this);
-        btnSleep.setText("Simulate Sleep");
+        MaterialTextView title = new MaterialTextView(this);
+        title.setText("SubDashboard");
+        title.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_HeadlineMedium);
+        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        title.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
+
+        MaterialTextView subtitle = new MaterialTextView(this);
+        subtitle.setText("Xiaomi 17 Pro Back Screen Control");
+        subtitle.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyMedium);
+        subtitle.setTextColor(0xFF625B71);
+        subtitle.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
+
+        MaterialTextView statusLabel = new MaterialTextView(this);
+        statusLabel.setText("Tap a button to control the rear display.");
+        statusLabel.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodySmall);
+        statusLabel.setTextColor(0xFF49454F);
+        statusLabel.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
+
+        MaterialButton btnSleep = new MaterialButton(this);
+        btnSleep.setText("Put Rear Display to Sleep");
+        btnSleep.setIconResource(com.google.android.material.R.drawable.ic_mtrl_chip_checked_circle);
+        btnSleep.setIconGravity(MaterialButton.ICON_GRAVITY_START);
         btnSleep.setOnClickListener(v -> {
             sendBroadcast(new Intent("top.mlyr.subscreen.SLEEP"));
-            Toast.makeText(this, "Sleep command sent", Toast.LENGTH_SHORT).show();
+            Snackbar.make(card, "Sleep command sent", Snackbar.LENGTH_SHORT).show();
         });
-        root.addView(btnSleep);
 
-        Button btnWake = new Button(this);
-        btnWake.setText("Simulate Wake");
+        MaterialButton btnWake = new MaterialButton(this);
+        btnWake.setText("Wake Rear Display");
+        btnWake.setIconResource(com.google.android.material.R.drawable.ic_mtrl_chip_checked_circle);
+        btnWake.setIconGravity(MaterialButton.ICON_GRAVITY_START);
         btnWake.setOnClickListener(v -> {
             sendBroadcast(new Intent("top.mlyr.subscreen.WAKE"));
-            Toast.makeText(this, "Wake command sent", Toast.LENGTH_SHORT).show();
+            Snackbar.make(card, "Wake command sent", Snackbar.LENGTH_SHORT).show();
         });
-        root.addView(btnWake);
+
+        View spacer1 = new View(this);
+        View spacer2 = new View(this);
+
+        android.widget.LinearLayout inner = new android.widget.LinearLayout(this);
+        inner.setOrientation(android.widget.LinearLayout.VERTICAL);
+        inner.setGravity(Gravity.CENTER_HORIZONTAL);
+
+        inner.addView(title, new android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        android.widget.LinearLayout.LayoutParams subLp = new android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
+        subLp.topMargin = dpToPx(4);
+        inner.addView(subtitle, subLp);
+
+        android.widget.LinearLayout.LayoutParams statusLp = new android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
+        statusLp.topMargin = dpToPx(20);
+        inner.addView(statusLabel, statusLp);
+
+        android.widget.LinearLayout.LayoutParams sp1Lp = new android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT, dpToPx(24));
+        inner.addView(spacer1, sp1Lp);
+
+        android.widget.LinearLayout.LayoutParams btnLp = new android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
+        btnLp.topMargin = dpToPx(8);
+        inner.addView(btnSleep, btnLp);
+        inner.addView(btnWake, btnLp);
+
+        android.widget.LinearLayout.LayoutParams sp2Lp = new android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT, dpToPx(8));
+        inner.addView(spacer2, sp2Lp);
+
+        card.addView(inner);
+
+        android.widget.FrameLayout root = new android.widget.FrameLayout(this);
+        root.setBackgroundColor(0xFFFFFBFE);
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            android.view.WindowInsets wi = (android.view.WindowInsets) insets;
+            int top = wi.getSystemWindowInsetTop();
+            int bottom = wi.getSystemWindowInsetBottom();
+            v.setPadding(v.getPaddingLeft(), top, v.getPaddingRight(), bottom);
+            return insets;
+        });
+        root.setClipToPadding(false);
+
+        android.widget.FrameLayout.LayoutParams contentLp = new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT);
+        contentLp.gravity = Gravity.CENTER;
+        root.addView(card, contentLp);
 
         setContentView(root);
+    }
+
+    private int dpToPx(int dp) {
+        return (int) (dp * getResources().getDisplayMetrics().density);
     }
 }
