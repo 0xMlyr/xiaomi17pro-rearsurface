@@ -29,7 +29,7 @@ public class MainActivity extends Activity {
         Button btnSleep = new Button(this);
         btnSleep.setText("Simulate Sleep");
         btnSleep.setOnClickListener(v -> {
-            sendBroadcast(new Intent("top.mlyr.subscreen.SLEEP").setPackage(getPackageName()));
+            sendBroadcast(new Intent("top.mlyr.subscreen.SLEEP"));
             Toast.makeText(this, "Sleep command sent", Toast.LENGTH_SHORT).show();
         });
         root.addView(btnSleep);
@@ -37,7 +37,7 @@ public class MainActivity extends Activity {
         Button btnWake = new Button(this);
         btnWake.setText("Simulate Wake");
         btnWake.setOnClickListener(v -> {
-            sendBroadcast(new Intent("top.mlyr.subscreen.WAKE").setPackage(getPackageName()));
+            sendBroadcast(new Intent("top.mlyr.subscreen.WAKE"));
             Toast.makeText(this, "Wake command sent", Toast.LENGTH_SHORT).show();
         });
         root.addView(btnWake);
