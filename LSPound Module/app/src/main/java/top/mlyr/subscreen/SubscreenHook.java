@@ -81,6 +81,10 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                                 if (type != 2037 || displayId != 1) {
                                     return;
                                 }
+                                String pkg = (String) param.args[0];
+                                if (!"top.mlyr.subscreencenter".equals(pkg)) {
+                                    return;
+                                }
 
                                 param.setResult(true);
                             }
@@ -146,7 +150,7 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                         XposedBridge.log("SubscreenHook: cmd FAILED: " + t.getMessage());
                     }
                 }
-            }, filter, android.content.Context.RECEIVER_EXPORTED);
+            }, filter, "top.mlyr.subscreen.COMMAND", null);
         } catch (Throwable ignored) {}
     }
 }

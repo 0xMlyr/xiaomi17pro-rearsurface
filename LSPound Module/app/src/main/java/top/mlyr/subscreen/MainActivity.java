@@ -12,7 +12,6 @@ import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.google.android.material.button.MaterialButton;
-import com.google.android.material.button.MaterialButtonToggleGroup;
 import com.google.android.material.card.MaterialCardView;
 import com.google.android.material.snackbar.Snackbar;
 import com.google.android.material.textview.MaterialTextView;
@@ -27,6 +26,8 @@ public class MainActivity extends AppCompatActivity {
         WindowInsetsControllerCompat controller =
                 new WindowInsetsControllerCompat(getWindow(), getWindow().getDecorView());
         controller.setAppearanceLightStatusBars(true);
+
+        startForegroundService(new Intent(this, DashboardService.class));
 
         MaterialCardView card = new MaterialCardView(this);
         card.setRadius(dpToPx(24));
@@ -53,18 +54,12 @@ public class MainActivity extends AppCompatActivity {
         subtitle.setTextColor(0xFF625B71);
         subtitle.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
 
-        MaterialTextView statusLabel = new MaterialTextView(this);
-        statusLabel.setText("Tap a button to control the rear display.");
-        statusLabel.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodySmall);
-        statusLabel.setTextColor(0xFF49454F);
-        statusLabel.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
-
         MaterialButton btnSleep = new MaterialButton(this);
         btnSleep.setText("Put Rear Display to Sleep");
         btnSleep.setIconResource(com.google.android.material.R.drawable.ic_mtrl_chip_checked_circle);
         btnSleep.setIconGravity(MaterialButton.ICON_GRAVITY_START);
         btnSleep.setOnClickListener(v -> {
-            sendBroadcast(new Intent("top.mlyr.subscreen.SLEEP"));
+            sendBroadcast(new Intent("top.mlyr.subscreen.SLEEP"), "top.mlyr.subscreen.COMMAND");
             Snackbar.make(card, "Sleep command sent", Snackbar.LENGTH_SHORT).show();
         });
 
@@ -73,7 +68,7 @@ public class MainActivity extends AppCompatActivity {
         btnWake.setIconResource(com.google.android.material.R.drawable.ic_mtrl_chip_checked_circle);
         btnWake.setIconGravity(MaterialButton.ICON_GRAVITY_START);
         btnWake.setOnClickListener(v -> {
-            sendBroadcast(new Intent("top.mlyr.subscreen.WAKE"));
+            sendBroadcast(new Intent("top.mlyr.subscreen.WAKE"), "top.mlyr.subscreen.COMMAND");
             Snackbar.make(card, "Wake command sent", Snackbar.LENGTH_SHORT).show();
         });
 
@@ -94,12 +89,6 @@ public class MainActivity extends AppCompatActivity {
         subLp.topMargin = dpToPx(4);
         inner.addView(subtitle, subLp);
 
-        android.widget.LinearLayout.LayoutParams statusLp = new android.widget.LinearLayout.LayoutParams(
-                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
-                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
-        statusLp.topMargin = dpToPx(20);
-        inner.addView(statusLabel, statusLp);
-
         android.widget.LinearLayout.LayoutParams sp1Lp = new android.widget.LinearLayout.LayoutParams(
                 android.widget.LinearLayout.LayoutParams.MATCH_PARENT, dpToPx(24));
         inner.addView(spacer1, sp1Lp);
@@ -115,9 +104,9 @@ public class MainActivity extends AppCompatActivity {
         toggleKeepAwake.setChecked(true);
         toggleKeepAwake.setText("Keep Awake");
         toggleKeepAwake.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            Intent intent = new Intent("top.mlyr.subscreen.KEEP_AWAKE");
-            intent.putExtra("on", isChecked);
-            sendBroadcast(intent);
+            Intent si = new Intent(this, DashboardService.class);
+            si.putExtra("keepAwake", isChecked);
+            startService(si);
             Snackbar.make(card,
                     "Keep awake " + (isChecked ? "ON" : "OFF"), Snackbar.LENGTH_SHORT).show();
         });
