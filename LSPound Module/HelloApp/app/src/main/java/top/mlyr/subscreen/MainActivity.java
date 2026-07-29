@@ -40,13 +40,13 @@ public class MainActivity extends AppCompatActivity {
         card.setLayoutParams(cardLp);
 
         MaterialTextView title = new MaterialTextView(this);
-        title.setText("SubDashboard");
+        title.setText("背屏");
         title.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_HeadlineMedium);
         title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         title.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
 
         MaterialTextView subtitle = new MaterialTextView(this);
-        subtitle.setText("Xiaomi 17 Pro Back Screen Control");
+        subtitle.setText("Xiaomi 17 Pro 背屏控制");
         subtitle.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyMedium);
         subtitle.setTextColor(0xFF625B71);
         subtitle.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
