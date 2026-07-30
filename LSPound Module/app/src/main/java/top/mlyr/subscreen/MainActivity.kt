@@ -2,9 +2,15 @@ package top.mlyr.subscreen
 
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -17,7 +23,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : ComponentActivity() {
 
@@ -49,9 +57,6 @@ class MainActivity : ComponentActivity() {
                         val i = Intent("top.mlyr.subscreen.AUTO_BRIGHTNESS")
                         i.putExtra("enable", enable)
                         sendBroadcast(i)
-                        if (!enable) {
-                            sendBroadcast(Intent("top.mlyr.subscreen.GET_BRIGHTNESS"))
-                        }
                     },
                     onKeepAwakeChanged = { on ->
                         val i = Intent(this@MainActivity, SubScreenService::class.java)
@@ -78,7 +83,13 @@ fun MainScreen(
     onCyclePage: () -> Unit
 ) {
     var brightness by remember { mutableStateOf(0.5f) }
+    val animatedBrightness by animateFloatAsState(
+        targetValue = brightness,
+        animationSpec = tween(durationMillis = 1600),
+        label = "brightness"
+    )
     var autoBrightness by remember { mutableStateOf(true) }
+    var isDragging by remember { mutableStateOf(false) }
     var keepAwake by remember { mutableStateOf(false) }
     var currentPageId by remember { mutableStateOf("dashboard") }
 
@@ -91,8 +102,6 @@ fun MainScreen(
     }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-
-    val displayValue = if (autoBrightness) 0.5f else brightness
 
     DisposableEffect(Unit) {
         val receiver = object : android.content.BroadcastReceiver() {
@@ -114,6 +123,33 @@ fun MainScreen(
         }
         context.registerReceiver(receiver, f, android.content.Context.RECEIVER_EXPORTED)
         onDispose { context.unregisterReceiver(receiver) }
+    }
+
+    val requestIdCounter = remember { AtomicInteger(0) }
+    val handler = remember {
+        object : Handler(Looper.getMainLooper()) {
+            override fun handleMessage(msg: Message) {
+                when (msg.what) {
+                    1 -> {
+                        val v = msg.data.getFloat("brightness", 0.5f)
+                        if (v in 0f..1f) brightness = v
+                    }
+                }
+            }
+        }
+    }
+    val messenger = remember { Messenger(handler) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            if (autoBrightness || !isDragging) {
+                val bi = Intent("top.mlyr.subscreen.GET_BRIGHTNESS")
+                bi.putExtra("replyTo", messenger)
+                bi.putExtra("requestId", requestIdCounter.incrementAndGet())
+                context.sendBroadcast(bi)
+            }
+            delay(2000)
+        }
     }
 
     Scaffold(
@@ -158,16 +194,20 @@ fun MainScreen(
                 )
                 var wakeFired by remember { mutableStateOf(false) }
                 Slider(
-                    value = displayValue,
+                    value = animatedBrightness,
                     onValueChange = { v ->
                         if (!wakeFired) {
                             onWake()
                             wakeFired = true
                         }
+                        isDragging = true
                         brightness = v
                         onBrightnessChanged(v, true)
                     },
-                    onValueChangeFinished = { wakeFired = false },
+                    onValueChangeFinished = {
+                        wakeFired = false
+                        isDragging = false
+                    },
                     valueRange = 0f..1f,
                     enabled = !autoBrightness,
                     modifier = Modifier.weight(1f)
@@ -187,6 +227,10 @@ fun MainScreen(
                     onCheckedChange = {
                         autoBrightness = it
                         onAutoBrightnessChanged(it)
+                        val bi = Intent("top.mlyr.subscreen.GET_BRIGHTNESS")
+                        bi.putExtra("replyTo", messenger)
+                        bi.putExtra("requestId", requestIdCounter.incrementAndGet())
+                        context.sendBroadcast(bi)
                     }
                 )
             }

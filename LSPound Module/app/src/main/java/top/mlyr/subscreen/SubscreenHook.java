@@ -9,6 +9,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 public class SubscreenHook implements IXposedHookLoadPackage {
 
     private static Object cachedPms;
+    private static android.os.Messenger pushTarget;
 
     static {
         XposedBridge.log("SubscreenHook loaded successfully");
@@ -146,9 +147,27 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                     }
                     if ("top.mlyr.subscreen.GET_BRIGHTNESS".equals(action)) {
                         float val = getRearBrightness();
-                        android.content.Intent ri = new android.content.Intent("top.mlyr.subscreen.CURRENT_BRIGHTNESS");
-                        ri.putExtra("value", val);
-                        c.sendBroadcast(ri);
+
+                        android.os.Messenger replyTo = intent.getParcelableExtra("replyTo");
+                        if (replyTo != null) {
+                            pushTarget = replyTo;
+                            int requestId = intent.getIntExtra("requestId", 0);
+                            try {
+                                android.os.Message msg = android.os.Message.obtain();
+                                msg.what = 1;
+                                msg.arg1 = requestId;
+                                msg.getData().putFloat("brightness", val);
+                                replyTo.send(msg);
+                                XposedBridge.log("SubscreenHook: brightness via Messenger val=" + val);
+                            } catch (Throwable t) {
+                                XposedBridge.log("SubscreenHook: Messenger send FAILED: " + t.getMessage());
+                            }
+                        } else {
+                            android.content.Intent ri = new android.content.Intent(
+                                    "top.mlyr.subscreen.CURRENT_BRIGHTNESS");
+                            ri.putExtra("value", val);
+                            c.sendBroadcast(ri);
+                        }
                         return;
                     }
                     try {
@@ -240,6 +259,21 @@ public class SubscreenHook implements IXposedHookLoadPackage {
         } catch (Throwable t) {
             XposedBridge.log("SubscreenHook: getBrightness FAILED: " + t.getMessage());
             return 0.5f;
+        }
+    }
+
+    private static void sendToApk(int what, String key, Object value) {
+        if (pushTarget == null) return;
+        try {
+            android.os.Message msg = android.os.Message.obtain();
+            msg.what = what;
+            if (value instanceof Integer) { msg.arg1 = (Integer) value; }
+            else if (value instanceof Float) { msg.getData().putFloat(key, (Float) value); }
+            else if (value instanceof Boolean) { msg.getData().putBoolean(key, (Boolean) value); }
+            else if (value instanceof String) { msg.getData().putString(key, (String) value); }
+            pushTarget.send(msg);
+        } catch (Throwable t) {
+            XposedBridge.log("SubscreenHook: sendToApk FAILED: " + t.getMessage());
         }
     }
 }
