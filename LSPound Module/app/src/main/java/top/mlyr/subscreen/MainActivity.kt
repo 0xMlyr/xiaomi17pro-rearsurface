@@ -10,6 +10,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -83,13 +84,13 @@ fun MainScreen(
     onCyclePage: () -> Unit
 ) {
     var brightness by remember { mutableStateOf(0.5f) }
+    var isDragging by remember { mutableStateOf(false) }
     val animatedBrightness by animateFloatAsState(
         targetValue = brightness,
-        animationSpec = tween(durationMillis = 1600),
+        animationSpec = if (isDragging) snap() else tween(durationMillis = 1600),
         label = "brightness"
     )
     var autoBrightness by remember { mutableStateOf(true) }
-    var isDragging by remember { mutableStateOf(false) }
     var keepAwake by remember { mutableStateOf(false) }
     var currentPageId by remember { mutableStateOf("dashboard") }
 

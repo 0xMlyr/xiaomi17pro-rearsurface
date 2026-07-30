@@ -206,3 +206,24 @@ $env:JAVA_HOME = "C:\Users\Ramitd\jdk-21"
 # App 层变更无需重启 (除非 SubscreenHook.java 被修改)
 # 需要重启时: adb reboot
 ```
+
+## 已知问题
+
+### PMS 实例捕获依赖用户行为 (非致命)
+
+**现状**：`SubscreenHook` 通过 Hook `PMS.handleDualScreenCoverEvent` 的首次触发来捕获 PMS 单例。该方法在背屏唤醒/息屏/超时事件中由 `wakePowerGroupLocked` / `sleepPowerGroupLocked` 调用，首次触发通常在用户双击背屏或合盖操作时。
+
+**风险**：从 `handleLoadPackage("android")` 执行完毕到 `handleDualScreenCoverEvent` 首次触发之间存在时间窗口，此期间 `cachedPms == null`，电源控制（WAKE/SLEEP 广播）和亮度控制（BRIGHTNESS/GET_BRIGHTNESS 广播）均失效。该窗口在正常使用中很短（用户很快会触发事件），但在以下场景可能长期存在：
+- 设计用于纯被动监控、不主动交互的用例
+- 开机后长时间未触发任何背屏事件
+
+**尝试过的替代方案**：
+1. `ServiceManager.getService("power")` → `this$0` 反射 — `handleLoadPackage` 阶段 `getService("power")` 返回 null（PMS 尚未注册到 ServiceManager），不可行。
+2. Hook `PMS.systemRunning()` 兜底 — Xiaomi 的 PMS 不存在该方法（`NoSuchMethodError`），不可行。
+3. 构造函数 Hook — `XposedHelpers.findAndHookConstructor` / `XposedBridge.hookAllConstructors` 不在 compileOnly stubs jar 中，编译期不可行。
+
+**当前状态**：维持原始方案，接受短暂失效窗口。实际使用中不影响体验。
+```
+# App 层变更无需重启 (除非 SubscreenHook.java 被修改)
+# 需要重启时: adb reboot
+```
