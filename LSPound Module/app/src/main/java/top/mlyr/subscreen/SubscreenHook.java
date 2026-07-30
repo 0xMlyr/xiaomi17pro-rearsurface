@@ -127,11 +127,22 @@ public class SubscreenHook implements IXposedHookLoadPackage {
             android.content.IntentFilter filter = new android.content.IntentFilter();
             filter.addAction("top.mlyr.subscreen.WAKE");
             filter.addAction("top.mlyr.subscreen.SLEEP");
+            filter.addAction("top.mlyr.subscreen.BRIGHTNESS");
+            filter.addAction("top.mlyr.subscreen.AUTO_BRIGHTNESS");
 
             ctx.registerReceiver(new android.content.BroadcastReceiver() {
                 @Override
                 public void onReceive(android.content.Context c, android.content.Intent intent) {
                     String action = intent.getAction();
+                    if ("top.mlyr.subscreen.BRIGHTNESS".equals(action)) {
+                        setRearBrightness(intent.getFloatExtra("value", 0.5f));
+                        return;
+                    }
+                    if ("top.mlyr.subscreen.AUTO_BRIGHTNESS".equals(action)) {
+                        boolean enable = intent.getBooleanExtra("enable", true);
+                        setAutoBrightness(c, enable);
+                        return;
+                    }
                     try {
                         java.lang.reflect.Field bsf = cachedPms.getClass()
                                 .getDeclaredField("mBinderService");
@@ -150,7 +161,52 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                         XposedBridge.log("SubscreenHook: cmd FAILED: " + t.getMessage());
                     }
                 }
-            }, filter, "top.mlyr.subscreen.COMMAND", null);
+            }, filter, android.content.Context.RECEIVER_EXPORTED);
         } catch (Throwable ignored) {}
+    }
+
+    private static void setRearBrightness(float value) {
+        try {
+            java.lang.reflect.Method getService = Class.forName("android.os.ServiceManager")
+                    .getMethod("getService", String.class);
+            android.os.IBinder display = (android.os.IBinder) getService.invoke(null, "display");
+            if (display == null) {
+                XposedBridge.log("SubscreenHook: brightness binder=null");
+                return;
+            }
+
+            android.os.Parcel data = android.os.Parcel.obtain();
+            data.writeInterfaceToken("android.view.android.hardware.display.IDisplayManager");
+            data.writeInt(1);
+            data.writeFloat(Math.max(0.0f, Math.min(1.0f, value)));
+            boolean ok = display.transact(16777200, data, null, 0);
+            XposedBridge.log("SubscreenHook: brightness transact=" + ok + " val=" + value);
+            data.recycle();
+        } catch (Throwable t) {
+            XposedBridge.log("SubscreenHook: brightness FAILED: " + t.getClass().getSimpleName()
+                    + " " + t.getMessage());
+        }
+    }
+
+    private static void setAutoBrightness(android.content.Context ctx, boolean enable) {
+        try {
+            android.provider.Settings.Secure.putInt(ctx.getContentResolver(),
+                    "sub_display_screen_brightness_mode", enable ? 1 : 0);
+            if (!enable) {
+                java.lang.reflect.Method getService = Class.forName("android.os.ServiceManager")
+                        .getMethod("getService", String.class);
+                android.os.IBinder display = (android.os.IBinder) getService.invoke(null, "display");
+                if (display != null) {
+                    android.os.Parcel data = android.os.Parcel.obtain();
+                    data.writeInterfaceToken("android.view.android.hardware.display.IDisplayManager");
+                    data.writeInt(1);
+                    display.transact(16777214, data, null, 0);
+                    data.recycle();
+                }
+            }
+            XposedBridge.log("SubscreenHook: autoBrightness=" + enable);
+        } catch (Throwable t) {
+            XposedBridge.log("SubscreenHook: autoBrightness FAILED: " + t.getMessage());
+        }
     }
 }

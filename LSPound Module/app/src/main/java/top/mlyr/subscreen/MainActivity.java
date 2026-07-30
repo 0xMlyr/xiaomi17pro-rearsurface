@@ -59,7 +59,7 @@ public class MainActivity extends AppCompatActivity {
         btnSleep.setIconResource(com.google.android.material.R.drawable.ic_mtrl_chip_checked_circle);
         btnSleep.setIconGravity(MaterialButton.ICON_GRAVITY_START);
         btnSleep.setOnClickListener(v -> {
-            sendBroadcast(new Intent("top.mlyr.subscreen.SLEEP"), "top.mlyr.subscreen.COMMAND");
+            sendBroadcast(new Intent("top.mlyr.subscreen.SLEEP"));
             Snackbar.make(card, "Sleep command sent", Snackbar.LENGTH_SHORT).show();
         });
 
@@ -68,7 +68,7 @@ public class MainActivity extends AppCompatActivity {
         btnWake.setIconResource(com.google.android.material.R.drawable.ic_mtrl_chip_checked_circle);
         btnWake.setIconGravity(MaterialButton.ICON_GRAVITY_START);
         btnWake.setOnClickListener(v -> {
-            sendBroadcast(new Intent("top.mlyr.subscreen.WAKE"), "top.mlyr.subscreen.COMMAND");
+            sendBroadcast(new Intent("top.mlyr.subscreen.WAKE"));
             Snackbar.make(card, "Wake command sent", Snackbar.LENGTH_SHORT).show();
         });
 
@@ -115,6 +115,67 @@ public class MainActivity extends AppCompatActivity {
                 android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
         toggleLp.topMargin = dpToPx(12);
         inner.addView(toggleKeepAwake, toggleLp);
+
+        android.widget.LinearLayout brightRow = new android.widget.LinearLayout(this);
+        brightRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        brightRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        MaterialTextView brightLabel = new MaterialTextView(this);
+        brightLabel.setText("Brightness");
+        brightLabel.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodySmall);
+        brightLabel.setMinWidth(dpToPx(90));
+        brightRow.addView(brightLabel);
+
+        com.google.android.material.slider.Slider brightSlider =
+                new com.google.android.material.slider.Slider(this);
+        brightSlider.setValueFrom(0f);
+        brightSlider.setValueTo(1f);
+        brightSlider.setStepSize(0.01f);
+        brightSlider.setValue(0.5f);
+        final boolean[] wakeSent = {false};
+        brightSlider.addOnChangeListener((slider, value, fromUser) -> {
+            if (fromUser) {
+                if (!wakeSent[0]) {
+                    sendBroadcast(new Intent("top.mlyr.subscreen.WAKE"));
+                    wakeSent[0] = true;
+                }
+                Intent intent = new Intent("top.mlyr.subscreen.BRIGHTNESS");
+                intent.putExtra("value", value);
+                sendBroadcast(intent);
+            }
+        });
+        brightSlider.addOnSliderTouchListener(new com.google.android.material.slider.Slider.OnSliderTouchListener() {
+            @Override
+            public void onStartTrackingTouch(com.google.android.material.slider.Slider slider) {
+                wakeSent[0] = false;
+            }
+            @Override
+            public void onStopTrackingTouch(com.google.android.material.slider.Slider slider) {}
+        });
+        android.widget.LinearLayout.LayoutParams slp = new android.widget.LinearLayout.LayoutParams(
+                0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f);
+        brightRow.addView(brightSlider, slp);
+
+        android.widget.LinearLayout.LayoutParams blp = new android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = dpToPx(8);
+        inner.addView(brightRow, blp);
+
+        com.google.android.material.materialswitch.MaterialSwitch autoBriSwitch =
+                new com.google.android.material.materialswitch.MaterialSwitch(this);
+        autoBriSwitch.setText("Auto Brightness");
+        autoBriSwitch.setChecked(true);
+        autoBriSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            Intent i = new Intent("top.mlyr.subscreen.AUTO_BRIGHTNESS");
+            i.putExtra("enable", isChecked);
+            sendBroadcast(i);
+        });
+        android.widget.LinearLayout.LayoutParams absLp = new android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
+        absLp.topMargin = dpToPx(8);
+        inner.addView(autoBriSwitch, absLp);
 
         inner.addView(btnWake, btnLp);
 
