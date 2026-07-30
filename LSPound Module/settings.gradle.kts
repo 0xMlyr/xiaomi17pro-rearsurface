@@ -22,5 +22,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "HelloApp"
+rootProject.name = "SubScreen"
 include(":app")

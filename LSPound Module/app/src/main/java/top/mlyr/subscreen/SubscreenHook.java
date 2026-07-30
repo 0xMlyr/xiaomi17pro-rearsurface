@@ -129,6 +129,7 @@ public class SubscreenHook implements IXposedHookLoadPackage {
             filter.addAction("top.mlyr.subscreen.SLEEP");
             filter.addAction("top.mlyr.subscreen.BRIGHTNESS");
             filter.addAction("top.mlyr.subscreen.AUTO_BRIGHTNESS");
+            filter.addAction("top.mlyr.subscreen.GET_BRIGHTNESS");
 
             ctx.registerReceiver(new android.content.BroadcastReceiver() {
                 @Override
@@ -141,6 +142,13 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                     if ("top.mlyr.subscreen.AUTO_BRIGHTNESS".equals(action)) {
                         boolean enable = intent.getBooleanExtra("enable", true);
                         setAutoBrightness(c, enable);
+                        return;
+                    }
+                    if ("top.mlyr.subscreen.GET_BRIGHTNESS".equals(action)) {
+                        float val = getRearBrightness();
+                        android.content.Intent ri = new android.content.Intent("top.mlyr.subscreen.CURRENT_BRIGHTNESS");
+                        ri.putExtra("value", val);
+                        c.sendBroadcast(ri);
                         return;
                     }
                     try {
@@ -207,6 +215,31 @@ public class SubscreenHook implements IXposedHookLoadPackage {
             XposedBridge.log("SubscreenHook: autoBrightness=" + enable);
         } catch (Throwable t) {
             XposedBridge.log("SubscreenHook: autoBrightness FAILED: " + t.getMessage());
+        }
+    }
+
+    private static float getRearBrightness() {
+        try {
+            java.lang.reflect.Method getService = Class.forName("android.os.ServiceManager")
+                    .getMethod("getService", String.class);
+            android.os.IBinder display = (android.os.IBinder) getService.invoke(null, "display");
+            if (display == null) return 0.5f;
+
+            android.os.Parcel data = android.os.Parcel.obtain();
+            android.os.Parcel reply = android.os.Parcel.obtain();
+            data.writeInterfaceToken("android.view.android.hardware.display.IDisplayManager");
+            data.writeInt(1);
+            display.transact(16777202, data, reply, 0);
+            float[] fArr = new float[4];
+            reply.readFloatArray(fArr);
+            float val = fArr[3];
+            reply.recycle();
+            data.recycle();
+            XposedBridge.log("SubscreenHook: getBrightness=" + val);
+            return val;
+        } catch (Throwable t) {
+            XposedBridge.log("SubscreenHook: getBrightness FAILED: " + t.getMessage());
+            return 0.5f;
         }
     }
 }

@@ -1,0 +1,256 @@
+package top.mlyr.subscreen
+
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        startForegroundService(Intent(this, SubScreenService::class.java))
+
+        setContent {
+            MaterialTheme(
+                colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
+            ) {
+                MainScreen(
+                    onSleep = {
+                        sendBroadcast(Intent("top.mlyr.subscreen.SLEEP"))
+                    },
+                    onWake = {
+                        sendBroadcast(Intent("top.mlyr.subscreen.WAKE"))
+                    },
+                    onBrightnessChanged = { value, fromUser ->
+                        if (fromUser) {
+                            val i = Intent("top.mlyr.subscreen.BRIGHTNESS")
+                            i.putExtra("value", value)
+                            sendBroadcast(i)
+                        }
+                    },
+                    onAutoBrightnessChanged = { enable ->
+                        val i = Intent("top.mlyr.subscreen.AUTO_BRIGHTNESS")
+                        i.putExtra("enable", enable)
+                        sendBroadcast(i)
+                        if (!enable) {
+                            sendBroadcast(Intent("top.mlyr.subscreen.GET_BRIGHTNESS"))
+                        }
+                    },
+                    onKeepAwakeChanged = { on ->
+                        val i = Intent(this@MainActivity, SubScreenService::class.java)
+                        i.putExtra("keepAwake", on)
+                        startService(i)
+                    },
+                    onCyclePage = {
+                        startService(Intent(this@MainActivity, SubScreenService::class.java)
+                            .setAction("top.mlyr.subscreen.CYCLE_PAGE"))
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun MainScreen(
+    onSleep: () -> Unit,
+    onWake: () -> Unit,
+    onBrightnessChanged: (Float, Boolean) -> Unit,
+    onAutoBrightnessChanged: (Boolean) -> Unit,
+    onKeepAwakeChanged: (Boolean) -> Unit,
+    onCyclePage: () -> Unit
+) {
+    var brightness by remember { mutableStateOf(0.5f) }
+    var autoBrightness by remember { mutableStateOf(true) }
+    var keepAwake by remember { mutableStateOf(false) }
+    var currentPageId by remember { mutableStateOf("dashboard") }
+
+    val context = LocalContext.current
+
+    val pageDisplayName = when (currentPageId) {
+        "dashboard" -> "DashboardPage.kt"
+        "debug" -> "ScreenViewDebug.java"
+        else -> currentPageId
+    }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+
+    val displayValue = if (autoBrightness) 0.5f else brightness
+
+    DisposableEffect(Unit) {
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(ctx: android.content.Context, i: android.content.Intent) {
+                when (i.action) {
+                    "top.mlyr.subscreen.CURRENT_BRIGHTNESS" -> {
+                        val v = i.getFloatExtra("value", 0.5f)
+                        if (v >= 0f && v <= 1f) brightness = v
+                    }
+                    "top.mlyr.subscreen.PAGE_CHANGED" -> {
+                        currentPageId = i.getStringExtra("pageId") ?: currentPageId
+                    }
+                }
+            }
+        }
+        val f = android.content.IntentFilter().apply {
+            addAction("top.mlyr.subscreen.CURRENT_BRIGHTNESS")
+            addAction("top.mlyr.subscreen.PAGE_CHANGED")
+        }
+        context.registerReceiver(receiver, f, android.content.Context.RECEIVER_EXPORTED)
+        onDispose { context.unregisterReceiver(receiver) }
+    }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        containerColor = MaterialTheme.colorScheme.surface
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Spacer(Modifier.height(8.dp))
+
+            Text(
+                text = "背屏",
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
+            )
+
+            Text(
+                text = "Xiaomi 17 Pro 背屏控制",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+
+            Spacer(Modifier.height(24.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Brightness",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.width(90.dp)
+                )
+                var wakeFired by remember { mutableStateOf(false) }
+                Slider(
+                    value = displayValue,
+                    onValueChange = { v ->
+                        if (!wakeFired) {
+                            onWake()
+                            wakeFired = true
+                        }
+                        brightness = v
+                        onBrightnessChanged(v, true)
+                    },
+                    onValueChangeFinished = { wakeFired = false },
+                    valueRange = 0f..1f,
+                    enabled = !autoBrightness,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Auto Brightness", style = MaterialTheme.typography.bodySmall)
+                Switch(
+                    checked = autoBrightness,
+                    onCheckedChange = {
+                        autoBrightness = it
+                        onAutoBrightnessChanged(it)
+                    }
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Keep Awake", style = MaterialTheme.typography.bodySmall)
+                Switch(
+                    checked = keepAwake,
+                    onCheckedChange = {
+                        keepAwake = it
+                        onKeepAwakeChanged(it)
+                    }
+                )
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = {
+                        onSleep()
+                        scope.launch { snackbarHostState.showSnackbar("ToSleep sent") }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("ToSleep")
+                }
+                Button(
+                    onClick = {
+                        onWake()
+                        scope.launch { snackbarHostState.showSnackbar("WakeUp sent") }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("WakeUp")
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            OutlinedButton(
+                onClick = onCyclePage,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Cycle Page")
+            }
+
+            Text(
+                text = pageDisplayName,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+
+            Spacer(Modifier.height(20.dp))
+        }
+    }
+}
