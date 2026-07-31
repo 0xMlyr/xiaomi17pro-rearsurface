@@ -19,14 +19,12 @@ import android.view.Display;
 
 import top.mlyr.subscreen.presentation.HostPresentation;
 import top.mlyr.subscreen.service.overlaypage.Charging;
-import top.mlyr.subscreen.service.servicepage.DashboardPage;
-import top.mlyr.subscreen.service.servicepage.ScreenViewDebug;
+import top.mlyr.subscreen.service.servicepage.DesktopPage;
 
 public class SubScreenService extends Service {
 
     private static final String CHANNEL_ID = "subdashboard";
     private static final int NOTIFY_ID = 1;
-    private static final String[] PAGE_IDS = {"dashboard", "debug"};
     private static HostPresentation presentation;
     private static SubScreenService instance;
 
@@ -77,9 +75,6 @@ public class SubScreenService extends Service {
                 boolean on = intent.getBooleanExtra("keepAwake", true);
                 if (presentation != null) presentation.setKeepAwake(on);
             }
-            if ("top.mlyr.subscreen.CYCLE_PAGE".equals(intent.getAction())) {
-                cyclePage();
-            }
         }
         return START_STICKY;
     }
@@ -110,25 +105,7 @@ public class SubScreenService extends Service {
         if (rear == null) return;
 
         presentation = new HostPresentation(this, rear);
-        presentation.setupAndShow(new ScreenViewDebug());
-        presentation.servicePageManager.register(new DashboardPage());
-    }
-
-    public static void cyclePage() {
-        if (presentation == null) return;
-        String current = presentation.servicePageManager.getCurrentId();
-        int idx = 0;
-        if (current != null) {
-            for (int i = 0; i < PAGE_IDS.length; i++) {
-                if (PAGE_IDS[i].equals(current)) { idx = (i + 1) % PAGE_IDS.length; break; }
-            }
-        }
-        presentation.servicePageManager.switchTo(PAGE_IDS[idx], presentation.getRearDisplay(), presentation.isScreenOn());
-        if (instance != null) {
-            Intent ri = new Intent("top.mlyr.subscreen.PAGE_CHANGED");
-            ri.putExtra("pageId", PAGE_IDS[idx]);
-            instance.sendBroadcast(ri);
-        }
+        presentation.setupAndShow(new DesktopPage());
     }
 
     private Notification buildNotification() {

@@ -8,9 +8,25 @@ import android.view.Display
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.savedstate.SavedStateRegistryOwner
+import androidx.savedstate.SavedStateRegistryController
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 
 class HostPresentation(private val ctx: Context, private val rearDisplay: Display) :
-    Presentation(ctx, rearDisplay) {
+    Presentation(ctx, rearDisplay), LifecycleOwner, SavedStateRegistryOwner {
+
+    private val lifecycleRegistry = LifecycleRegistry(this)
+    private val savedStateController = SavedStateRegistryController.create(this)
+
+    override val lifecycle: Lifecycle
+        get() = lifecycleRegistry
+
+    override val savedStateRegistry
+        get() = savedStateController.savedStateRegistry
 
     lateinit var servicePageManager: ServicePageManager
     lateinit var overlayPageManager: OverlayPageManager
@@ -23,7 +39,13 @@ class HostPresentation(private val ctx: Context, private val rearDisplay: Displa
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        // performRestore must be called while lifecycle is INITIALIZED (before CREATED)
+        savedStateController.performRestore(savedInstanceState)
+        lifecycleRegistry.currentState = Lifecycle.State.CREATED
+
         val root = FrameLayout(ctx)
+        root.setViewTreeLifecycleOwner(this)
+        root.setViewTreeSavedStateRegistryOwner(this)
         setContentView(root)
 
         val appLayer = FrameLayout(ctx)
@@ -41,7 +63,6 @@ class HostPresentation(private val ctx: Context, private val rearDisplay: Displa
             val wlp = attributes ?: WindowManager.LayoutParams()
             wlp.width = WindowManager.LayoutParams.MATCH_PARENT
             wlp.height = WindowManager.LayoutParams.MATCH_PARENT
-            wlp.flags = wlp.flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
             attributes = wlp
         }
 
@@ -58,6 +79,8 @@ class HostPresentation(private val ctx: Context, private val rearDisplay: Displa
 
     fun setupAndShow(page: ServicePage) {
         show()
+        lifecycleRegistry.currentState = Lifecycle.State.STARTED
+        lifecycleRegistry.currentState = Lifecycle.State.RESUMED
         servicePageManager.register(page)
         servicePageManager.switchTo(page.id, rearDisplay, isScreenOn)
     }
@@ -72,6 +95,11 @@ class HostPresentation(private val ctx: Context, private val rearDisplay: Displa
             val nowOn = rearDisplay.state == Display.STATE_ON
             if (nowOn != isScreenOn) {
                 isScreenOn = nowOn
+                if (nowOn) {
+                    lifecycleRegistry.currentState = Lifecycle.State.RESUMED
+                } else {
+                    lifecycleRegistry.currentState = Lifecycle.State.STARTED
+                }
                 servicePageManager.getCurrentPage()?.onDisplayStateChanged(nowOn)
             }
         }
@@ -80,6 +108,7 @@ class HostPresentation(private val ctx: Context, private val rearDisplay: Displa
     override fun dismiss() {
         servicePageManager.getCurrentPage()?.onDetach()
         dm.unregisterDisplayListener(displayListener)
+        lifecycleRegistry.currentState = Lifecycle.State.DESTROYED
         super.dismiss()
     }
 }

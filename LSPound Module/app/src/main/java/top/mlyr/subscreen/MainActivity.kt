@@ -63,10 +63,6 @@ class MainActivity : ComponentActivity() {
                         val i = Intent(this@MainActivity, SubScreenService::class.java)
                         i.putExtra("keepAwake", on)
                         startService(i)
-                    },
-                    onCyclePage = {
-                        startService(Intent(this@MainActivity, SubScreenService::class.java)
-                            .setAction("top.mlyr.subscreen.CYCLE_PAGE"))
                     }
                 )
             }
@@ -80,8 +76,7 @@ fun MainScreen(
     onWake: () -> Unit,
     onBrightnessChanged: (Float, Boolean) -> Unit,
     onAutoBrightnessChanged: (Boolean) -> Unit,
-    onKeepAwakeChanged: (Boolean) -> Unit,
-    onCyclePage: () -> Unit
+    onKeepAwakeChanged: (Boolean) -> Unit
 ) {
     var brightness by remember { mutableStateOf(0.5f) }
     var isDragging by remember { mutableStateOf(false) }
@@ -92,35 +87,23 @@ fun MainScreen(
     )
     var autoBrightness by remember { mutableStateOf(true) }
     var keepAwake by remember { mutableStateOf(false) }
-    var currentPageId by remember { mutableStateOf("dashboard") }
 
     val context = LocalContext.current
 
-    val pageDisplayName = when (currentPageId) {
-        "dashboard" -> "DashboardPage.kt"
-        "debug" -> "ScreenViewDebug.java"
-        else -> currentPageId
-    }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
     DisposableEffect(Unit) {
         val receiver = object : android.content.BroadcastReceiver() {
             override fun onReceive(ctx: android.content.Context, i: android.content.Intent) {
-                when (i.action) {
-                    "top.mlyr.subscreen.CURRENT_BRIGHTNESS" -> {
-                        val v = i.getFloatExtra("value", 0.5f)
-                        if (v >= 0f && v <= 1f) brightness = v
-                    }
-                    "top.mlyr.subscreen.PAGE_CHANGED" -> {
-                        currentPageId = i.getStringExtra("pageId") ?: currentPageId
-                    }
+                if (i.action == "top.mlyr.subscreen.CURRENT_BRIGHTNESS") {
+                    val v = i.getFloatExtra("value", 0.5f)
+                    if (v >= 0f && v <= 1f) brightness = v
                 }
             }
         }
         val f = android.content.IntentFilter().apply {
             addAction("top.mlyr.subscreen.CURRENT_BRIGHTNESS")
-            addAction("top.mlyr.subscreen.PAGE_CHANGED")
         }
         context.registerReceiver(receiver, f, android.content.Context.RECEIVER_EXPORTED)
         onDispose { context.unregisterReceiver(receiver) }
@@ -280,20 +263,6 @@ fun MainScreen(
             }
 
             Spacer(Modifier.height(8.dp))
-
-            OutlinedButton(
-                onClick = onCyclePage,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Cycle Page")
-            }
-
-            Text(
-                text = pageDisplayName,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp)
-            )
 
             Spacer(Modifier.height(20.dp))
         }

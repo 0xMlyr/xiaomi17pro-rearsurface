@@ -2,6 +2,7 @@ package top.mlyr.subscreen.presentation
 
 import android.util.Log
 import android.view.ViewGroup
+import android.widget.FrameLayout
 
 class ServicePageManager(private val container: ViewGroup) {
 
@@ -22,7 +23,8 @@ class ServicePageManager(private val container: ViewGroup) {
         container.removeAllViews()
 
         val view = newPage.createView(container.context, display)
-        container.addView(view)
+        container.addView(view, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
         newPage.onAttach(container.context, display, initialScreenOn)
         currentId = id
