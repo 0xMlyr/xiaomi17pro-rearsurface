@@ -211,10 +211,8 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                                 replyTo.send(msg);
                                 Log.d(TAG, "GET_BRIGHTNESS: Messenger reply sent, val=" + val
                                         + " reqId=" + requestId);
-                                XposedBridge.log("SubscreenHook: brightness via Messenger val=" + val);
                             } catch (Throwable t) {
                                 Log.e(TAG, "GET_BRIGHTNESS: Messenger send FAILED: " + t.getMessage());
-                                XposedBridge.log("SubscreenHook: Messenger send FAILED: " + t.getMessage());
                             }
                         } else {
                             Log.d(TAG, "GET_BRIGHTNESS: no replyTo, falling back to broadcast");
@@ -254,7 +252,6 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                         } catch (Throwable t) {
                             Log.e(TAG, action + " FAILED: " + t.getClass().getSimpleName()
                                     + " " + t.getMessage());
-                            XposedBridge.log("SubscreenHook: cmd FAILED: " + t.getMessage());
                         }
                     }
                 }
@@ -273,7 +270,6 @@ public class SubscreenHook implements IXposedHookLoadPackage {
             android.os.IBinder display = (android.os.IBinder) getService.invoke(null, "display");
             if (display == null) {
                 Log.e(TAG, "setRearBrightness: display binder is NULL");
-                XposedBridge.log("SubscreenHook: brightness binder=null");
                 return;
             }
 
@@ -283,12 +279,9 @@ public class SubscreenHook implements IXposedHookLoadPackage {
             data.writeFloat(Math.max(0.0f, Math.min(1.0f, value)));
             boolean ok = display.transact(16777200, data, null, 0);
             Log.d(TAG, "setRearBrightness: transact(16777200)=" + ok + " val=" + value);
-            XposedBridge.log("SubscreenHook: brightness transact=" + ok + " val=" + value);
             data.recycle();
         } catch (Throwable t) {
             Log.e(TAG, "setRearBrightness FAILED: " + t.getClass().getSimpleName()
-                    + " " + t.getMessage());
-            XposedBridge.log("SubscreenHook: brightness FAILED: " + t.getClass().getSimpleName()
                     + " " + t.getMessage());
         }
     }
@@ -311,10 +304,8 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                     data.recycle();
                 }
             }
-            XposedBridge.log("SubscreenHook: autoBrightness=" + enable);
         } catch (Throwable t) {
             Log.e(TAG, "setAutoBrightness FAILED: " + t.getMessage());
-            XposedBridge.log("SubscreenHook: autoBrightness FAILED: " + t.getMessage());
         }
     }
 
@@ -339,11 +330,9 @@ public class SubscreenHook implements IXposedHookLoadPackage {
             reply.recycle();
             data.recycle();
             Log.d(TAG, "getRearBrightness: transact(16777202) OK, val=" + val);
-            XposedBridge.log("SubscreenHook: getBrightness=" + val);
             return val;
         } catch (Throwable t) {
             Log.e(TAG, "getRearBrightness FAILED: " + t.getMessage());
-            XposedBridge.log("SubscreenHook: getBrightness FAILED: " + t.getMessage());
             return 0.5f;
         }
     }

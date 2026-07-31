@@ -5,13 +5,15 @@ import android.content.Context
 import android.hardware.display.DisplayManager
 import android.os.Bundle
 import android.view.Display
+import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 
 class HostPresentation(private val ctx: Context, private val rearDisplay: Display) :
     Presentation(ctx, rearDisplay) {
 
-    lateinit var pageManager: PageManager
+    lateinit var servicePageManager: ServicePageManager
+    lateinit var overlayPageManager: OverlayPageManager
 
     var isScreenOn = false
         private set
@@ -21,9 +23,19 @@ class HostPresentation(private val ctx: Context, private val rearDisplay: Displa
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val container = FrameLayout(ctx)
-        setContentView(container)
-        pageManager = PageManager(container)
+        val root = FrameLayout(ctx)
+        setContentView(root)
+
+        val appLayer = FrameLayout(ctx)
+        root.addView(appLayer, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        servicePageManager = ServicePageManager(appLayer)
+
+        val overlayLayer = FrameLayout(ctx)
+        overlayLayer.visibility = View.GONE
+        root.addView(overlayLayer, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        overlayPageManager = OverlayPageManager(overlayLayer)
 
         window?.run {
             val wlp = attributes ?: WindowManager.LayoutParams()
@@ -44,10 +56,10 @@ class HostPresentation(private val ctx: Context, private val rearDisplay: Displa
         else w.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
-    fun setupAndShow(page: Page) {
+    fun setupAndShow(page: ServicePage) {
         show()
-        pageManager.register(page)
-        pageManager.switchTo(page.id, rearDisplay, isScreenOn)
+        servicePageManager.register(page)
+        servicePageManager.switchTo(page.id, rearDisplay, isScreenOn)
     }
 
     fun getRearDisplay(): Display = rearDisplay
@@ -60,13 +72,13 @@ class HostPresentation(private val ctx: Context, private val rearDisplay: Displa
             val nowOn = rearDisplay.state == Display.STATE_ON
             if (nowOn != isScreenOn) {
                 isScreenOn = nowOn
-                pageManager.getCurrentPage()?.onDisplayStateChanged(nowOn)
+                servicePageManager.getCurrentPage()?.onDisplayStateChanged(nowOn)
             }
         }
     }
 
     override fun dismiss() {
-        pageManager.getCurrentPage()?.onDetach()
+        servicePageManager.getCurrentPage()?.onDetach()
         dm.unregisterDisplayListener(displayListener)
         super.dismiss()
     }

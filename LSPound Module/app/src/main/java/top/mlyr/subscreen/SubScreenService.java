@@ -5,16 +5,22 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.hardware.display.DisplayManager;
+import android.os.BatteryManager;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.view.Display;
 
 import top.mlyr.subscreen.presentation.HostPresentation;
-import top.mlyr.subscreen.servicepage.DashboardPage;
-import top.mlyr.subscreen.servicepage.ScreenViewDebug;
+import top.mlyr.subscreen.service.overlaypage.Charging;
+import top.mlyr.subscreen.service.servicepage.DashboardPage;
+import top.mlyr.subscreen.service.servicepage.ScreenViewDebug;
 
 public class SubScreenService extends Service {
 
@@ -23,6 +29,31 @@ public class SubScreenService extends Service {
     private static final String[] PAGE_IDS = {"dashboard", "debug"};
     private static HostPresentation presentation;
     private static SubScreenService instance;
+
+    private boolean chargingNotified;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+
+    private final BroadcastReceiver batteryReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (!Intent.ACTION_BATTERY_CHANGED.equals(intent.getAction()) || presentation == null) return;
+            int status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN);
+            boolean charging = (status == BatteryManager.BATTERY_STATUS_CHARGING
+                    || status == BatteryManager.BATTERY_STATUS_FULL);
+
+            if (charging && !chargingNotified) {
+                chargingNotified = true;
+                int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+                int pct = (level >= 0 && scale > 0) ? (level * 100) / scale : 50;
+                presentation.overlayPageManager.show(new Charging(pct), context, presentation.getRearDisplay());
+                handler.postDelayed(() -> presentation.overlayPageManager.dismiss("charging"), 4000);
+            } else if (!charging) {
+                chargingNotified = false;
+                presentation.overlayPageManager.dismiss("charging");
+            }
+        }
+    };
 
     @Override
     public void onCreate() {
@@ -36,6 +67,7 @@ public class SubScreenService extends Service {
         }
         startForeground(NOTIFY_ID, buildNotification());
         createPresentation();
+        registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
     }
 
     @Override
@@ -60,6 +92,7 @@ public class SubScreenService extends Service {
     @Override
     public void onDestroy() {
         instance = null;
+        try { unregisterReceiver(batteryReceiver); } catch (Throwable ignored) {}
         if (presentation != null) {
             presentation.dismiss();
             presentation = null;
@@ -77,20 +110,20 @@ public class SubScreenService extends Service {
         if (rear == null) return;
 
         presentation = new HostPresentation(this, rear);
-        presentation.setupAndShow(new DashboardPage());
-        presentation.pageManager.register(new ScreenViewDebug());
+        presentation.setupAndShow(new ScreenViewDebug());
+        presentation.servicePageManager.register(new DashboardPage());
     }
 
     public static void cyclePage() {
         if (presentation == null) return;
-        String current = presentation.pageManager.getCurrentId();
+        String current = presentation.servicePageManager.getCurrentId();
         int idx = 0;
         if (current != null) {
             for (int i = 0; i < PAGE_IDS.length; i++) {
                 if (PAGE_IDS[i].equals(current)) { idx = (i + 1) % PAGE_IDS.length; break; }
             }
         }
-        presentation.pageManager.switchTo(PAGE_IDS[idx], presentation.getRearDisplay(), presentation.isScreenOn());
+        presentation.servicePageManager.switchTo(PAGE_IDS[idx], presentation.getRearDisplay(), presentation.isScreenOn());
         if (instance != null) {
             Intent ri = new Intent("top.mlyr.subscreen.PAGE_CHANGED");
             ri.putExtra("pageId", PAGE_IDS[idx]);

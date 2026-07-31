@@ -1,4 +1,4 @@
-package top.mlyr.subscreen.servicepage;
+package top.mlyr.subscreen.service.servicepage;
 
 import android.content.Context;
 import android.graphics.Canvas;
@@ -17,9 +17,9 @@ import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 
-import top.mlyr.subscreen.presentation.Page;
+import top.mlyr.subscreen.presentation.ServicePage;
 
-public class ScreenViewDebug extends Page {
+public class ScreenViewDebug extends ServicePage {
 
     public ScreenViewDebug() { super("debug"); }
 
@@ -31,7 +31,7 @@ public class ScreenViewDebug extends Page {
         int h = bounds.height();
 
         FrameLayout root = new FrameLayout(ctx);
-        root.setBackgroundColor(0xFF000000);
+        root.setBackgroundColor(0xFFFFFFFF);
         root.setLayoutParams(new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));

@@ -1,4 +1,4 @@
-package top.mlyr.subscreen.servicepage
+package top.mlyr.subscreen.service.servicepage
 
 import android.content.Context
 import android.graphics.Typeface
@@ -11,7 +11,7 @@ import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
-import top.mlyr.subscreen.presentation.Page
+import top.mlyr.subscreen.presentation.ServicePage
 import java.io.BufferedReader
 import java.io.File
 import java.io.FileReader
@@ -22,7 +22,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-class DashboardPage : Page("dashboard") {
+class DashboardPage : ServicePage("dashboard") {
 
     private var timeView: TextView? = null
     private var cpuView: TextView? = null
