@@ -17,6 +17,16 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.SubDashboard">
 
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="app.rive.runtime.kotlin.RiveInitializer"
+                android:value="androidx.startup" />
+        </provider>
+
         <!-- LSPosed / Xposed Module -->
         <meta-data android:name="xposedmodule" android:value="true" />
         <meta-data android:name="xposeddescription" android:value="背屏 - Xiaomi 17 Pro 副屏控制模块" />
@@ -34,7 +44,7 @@
 
         <service
             android:name="top.mlyr.subscreen.SubScreenService"
-            android:exported="false"
+            android:exported="true"
             android:foregroundServiceType="specialUse" />
     </application>
 

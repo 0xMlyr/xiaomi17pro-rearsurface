@@ -45,6 +45,8 @@ dependencies {
     implementation(libs.compose.ui.tooling.preview)
     implementation(libs.activity.compose)
     implementation("com.airbnb.android:lottie:6.6.2")
+    implementation("app.rive:rive-android:9.13.2")
+    implementation("androidx.startup:startup-runtime:1.1.1")
     debugImplementation(libs.compose.ui.tooling)
     testImplementation(libs.junit)
     androidTestImplementation(libs.espresso.core)

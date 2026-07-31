@@ -34,12 +34,13 @@ class HostPresentation(private val ctx: Context, private val rearDisplay: Displa
     var isScreenOn = false
         private set
 
+    private var overlayStandaloneMode = false
+
     private lateinit var dm: DisplayManager
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // performRestore must be called while lifecycle is INITIALIZED (before CREATED)
         savedStateController.performRestore(savedInstanceState)
         lifecycleRegistry.currentState = Lifecycle.State.CREATED
 
@@ -85,6 +86,11 @@ class HostPresentation(private val ctx: Context, private val rearDisplay: Displa
         servicePageManager.switchTo(page.id, rearDisplay, isScreenOn)
     }
 
+    fun enableOverlayStandaloneMode() {
+        overlayStandaloneMode = true
+        overlayPageManager.setStandaloneMode(true)
+    }
+
     fun getRearDisplay(): Display = rearDisplay
 
     private val displayListener = object : DisplayManager.DisplayListener {
@@ -95,6 +101,19 @@ class HostPresentation(private val ctx: Context, private val rearDisplay: Displa
             val nowOn = rearDisplay.state == Display.STATE_ON
             if (nowOn != isScreenOn) {
                 isScreenOn = nowOn
+
+                if (overlayStandaloneMode) {
+                    if (!nowOn) {
+                        // Screen → OFF: the overlay session is done, exit standalone mode
+                        overlayStandaloneMode = false
+                        overlayPageManager.setStandaloneMode(false)
+                        lifecycleRegistry.currentState = Lifecycle.State.STARTED
+                        servicePageManager.getCurrentPage()?.onDisplayStateChanged(false)
+                    }
+                    // Skip ServicePage lifecycle while in standalone mode
+                    return
+                }
+
                 if (nowOn) {
                     lifecycleRegistry.currentState = Lifecycle.State.RESUMED
                 } else {

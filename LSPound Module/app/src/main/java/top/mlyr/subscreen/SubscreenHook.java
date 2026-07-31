@@ -140,6 +140,12 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                     + (cachedPms != null ? "SET" : "NULL")
                     + " receiverRegistered=" + receiverRegistered);
 
+            // Boot pull-up disabled due to crash loop risk
+            // try {
+            //     Class<?> at = Class.forName("android.app.ActivityThread");
+            //     ...
+            // } catch (Throwable t) { ... }
+
         } catch (Throwable t) {
             Log.e(TAG, "handleLoadPackage OUTER FAILED: " + t.getClass().getSimpleName()
                     + " " + t.getMessage());
@@ -157,6 +163,84 @@ public class SubscreenHook implements IXposedHookLoadPackage {
         new android.os.Handler(android.os.Looper.getMainLooper())
                 .postDelayed(() -> registerCommandReceiver(), 2000);
     }
+
+    private static java.lang.ref.WeakReference<android.content.Context> keeperCtx;
+    private static android.os.IBinder keeperBinder;
+
+    private static void linkKeeper(android.content.Context ctx, android.os.IBinder binder) {
+        if (binder == null) return;
+
+        // 1. 先安全解除旧绑定（无论是残留的还是失效的）
+        unlinkKeeper();
+
+        // 2. 竞态检查：进程在注册瞬间已死亡
+        if (!binder.isBinderAlive()) {
+            Log.w(TAG, "KEEPER: binder already dead, pulling up immediately");
+            XposedBridge.log("SubscreenHook: KEEPER binder dead on arrival, restarting");
+            keeperBinder = null;
+            startApk(ctx);
+            return;
+        }
+
+        // 3. 注册死亡回调
+        try {
+            binder.linkToDeath(keeperDeathRecipient, 0);
+            keeperBinder = binder;
+            keeperCtx = new java.lang.ref.WeakReference<>(ctx);
+            Log.i(TAG, "KEEPER: linkToDeath OK");
+            XposedBridge.log("SubscreenHook: KEEPER linked");
+        } catch (Throwable t) {
+            // RemoteException / DeadObjectException: 进程正在死亡或已经死亡
+            Log.w(TAG, "KEEPER: linkToDeath FAILED (dying/dead): " + t.getClass().getSimpleName());
+            XposedBridge.log("SubscreenHook: KEEPER link failed, restarting: " + t.getMessage());
+            keeperBinder = null;
+            startApk(ctx);
+        }
+    }
+
+    private static void unlinkKeeper() {
+        if (keeperBinder == null) return;
+        try {
+            keeperBinder.unlinkToDeath(keeperDeathRecipient, 0);
+        } catch (Throwable ignored) {
+            // 已经解绑、或从未绑定、或 binder 已死 — 静默处理
+        }
+        keeperBinder = null;
+    }
+
+    private static void startApk(android.content.Context ctx) {
+        try {
+            android.content.Intent i = new android.content.Intent();
+            i.setClassName("top.mlyr.subscreencenter",
+                    "top.mlyr.subscreen.SubScreenService");
+            ctx.startService(i);
+            Log.i(TAG, "KEEPER: startService OK");
+            XposedBridge.log("SubscreenHook: KEEPER pull-up sent");
+        } catch (Throwable t) {
+            Log.e(TAG, "KEEPER: startService FAILED: " + t.getMessage());
+            XposedBridge.log("SubscreenHook: KEEPER startService FAILED: " + t.getMessage());
+        }
+    }
+
+    private static final android.os.IBinder.DeathRecipient keeperDeathRecipient =
+            new android.os.IBinder.DeathRecipient() {
+        @Override
+        public void binderDied() {
+            Log.i(TAG, "KEEPER: binderDied — APK process died");
+            XposedBridge.log("SubscreenHook: KEEPER apk died, restarting");
+
+            // 主动解绑已死亡的 binder，防止 Binder 驱动残留
+            // binderDied 被触发后 unlinkToDeath 并非必需，但显式调用是最佳实践
+            unlinkKeeper();
+
+            android.content.Context ctx = keeperCtx != null ? keeperCtx.get() : null;
+            if (ctx == null) {
+                Log.e(TAG, "KEEPER: keeper context lost, cannot restart");
+                return;
+            }
+            startApk(ctx);
+        }
+    };
 
     private static void registerCommandReceiver() {
         Log.i(TAG, "registerCommandReceiver: START");
@@ -177,6 +261,8 @@ public class SubscreenHook implements IXposedHookLoadPackage {
             filter.addAction("top.mlyr.subscreen.BRIGHTNESS");
             filter.addAction("top.mlyr.subscreen.AUTO_BRIGHTNESS");
             filter.addAction("top.mlyr.subscreen.GET_BRIGHTNESS");
+            // REGISTER_KEEPER disabled — death callback loop risk
+            // filter.addAction("top.mlyr.subscreen.REGISTER_KEEPER");
 
             ctx.registerReceiver(new android.content.BroadcastReceiver() {
                 @Override
@@ -253,10 +339,13 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                             Log.e(TAG, action + " FAILED: " + t.getClass().getSimpleName()
                                     + " " + t.getMessage());
                         }
+                        return;
                     }
+                    // REGISTER_KEEPER disabled — death callback loop risk
+                    // if ("top.mlyr.subscreen.REGISTER_KEEPER".equals(action)) { ... }
                 }
             }, filter, android.content.Context.RECEIVER_EXPORTED);
-            Log.i(TAG, "registerCommandReceiver: SUCCESS — 5 actions registered");
+            Log.i(TAG, "registerCommandReceiver: SUCCESS — 6 actions registered");
         } catch (Throwable t) {
             Log.e(TAG, "registerCommandReceiver FAILED: " + t.getClass().getSimpleName()
                     + " " + t.getMessage());

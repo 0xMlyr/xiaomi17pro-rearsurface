@@ -17,6 +17,8 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.view.Display;
 
+import androidx.startup.AppInitializer;
+import app.rive.runtime.kotlin.RiveInitializer;
 import top.mlyr.subscreen.presentation.HostPresentation;
 import top.mlyr.subscreen.service.overlaypage.Charging;
 import top.mlyr.subscreen.service.servicepage.DesktopPage;
@@ -29,6 +31,7 @@ public class SubScreenService extends Service {
     private static SubScreenService instance;
 
     private boolean chargingNotified;
+    private boolean chargingFromSleep;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     private final BroadcastReceiver batteryReceiver = new BroadcastReceiver() {
@@ -41,14 +44,37 @@ public class SubScreenService extends Service {
 
             if (charging && !chargingNotified) {
                 chargingNotified = true;
+
+                boolean wasOff = !presentation.isScreenOn();
+                if (wasOff) {
+                    presentation.enableOverlayStandaloneMode();
+                    sendBroadcast(new Intent("top.mlyr.subscreen.WAKE"));
+                    chargingFromSleep = true;
+                }
+
                 int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
                 int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
                 int pct = (level >= 0 && scale > 0) ? (level * 100) / scale : 50;
                 presentation.overlayPageManager.show(new Charging(pct), context, presentation.getRearDisplay());
-                handler.postDelayed(() -> presentation.overlayPageManager.dismiss("charging"), 4000);
+
+                final boolean sleepOnDismiss = chargingFromSleep;
+                handler.postDelayed(() -> {
+                    if (presentation != null) {
+                        presentation.overlayPageManager.dismiss("charging");
+                    }
+                    if (sleepOnDismiss) {
+                        sendBroadcast(new Intent("top.mlyr.subscreen.SLEEP"));
+                        chargingFromSleep = false;
+                    }
+                }, 4000);
             } else if (!charging) {
+                boolean wasFromSleep = chargingFromSleep;
                 chargingNotified = false;
+                chargingFromSleep = false;
                 presentation.overlayPageManager.dismiss("charging");
+                if (wasFromSleep) {
+                    sendBroadcast(new Intent("top.mlyr.subscreen.SLEEP"));
+                }
             }
         }
     };
@@ -57,6 +83,9 @@ public class SubScreenService extends Service {
     public void onCreate() {
         super.onCreate();
         instance = this;
+        try {
+            AppInitializer.getInstance(this).initializeComponent(RiveInitializer.class);
+        } catch (Throwable ignored) {}
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel ch = new NotificationChannel(CHANNEL_ID, "SubDashboard",
                     NotificationManager.IMPORTANCE_LOW);
@@ -106,6 +135,15 @@ public class SubScreenService extends Service {
 
         presentation = new HostPresentation(this, rear);
         presentation.setupAndShow(new DesktopPage());
+        // sendKeeperBinder();  // disabled — crash loop risk, re-enable when stable
+    }
+
+    private void sendKeeperBinder() {
+        Intent i = new Intent("top.mlyr.subscreen.REGISTER_KEEPER");
+        android.os.Bundle extras = new android.os.Bundle();
+        extras.putBinder("binder", new android.os.Binder());
+        i.putExtras(extras);
+        sendBroadcast(i);
     }
 
     private Notification buildNotification() {
