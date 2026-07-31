@@ -91,6 +91,16 @@ class HostPresentation(private val ctx: Context, private val rearDisplay: Displa
         overlayPageManager.setStandaloneMode(true)
     }
 
+    fun disableOverlayStandaloneMode() {
+        if (!overlayStandaloneMode) return
+        overlayStandaloneMode = false
+        overlayPageManager.setStandaloneMode(false)
+        if (isScreenOn) {
+            lifecycleRegistry.currentState = Lifecycle.State.RESUMED
+        }
+        servicePageManager.getCurrentPage()?.onDisplayStateChanged(isScreenOn)
+    }
+
     fun getRearDisplay(): Display = rearDisplay
 
     private val displayListener = object : DisplayManager.DisplayListener {

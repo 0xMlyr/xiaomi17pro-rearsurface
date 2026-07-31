@@ -32,7 +32,23 @@ public class SubScreenService extends Service {
 
     private boolean chargingNotified;
     private boolean chargingFromSleep;
+    private Runnable chargingDismissRunnable;
     private final Handler handler = new Handler(Looper.getMainLooper());
+
+    private final BroadcastReceiver overlayDismissReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if ("top.mlyr.subscreen.OVERLAY_EXIT_STANDALONE".equals(intent.getAction())) {
+                // Double-tap intercepted while overlay active: keep overlay showing,
+                // exit standalone mode, and cancel the auto-sleep timer.
+                // Screen sleep is now deferred to inactivity timeout or manual double-tap.
+                chargingFromSleep = false;
+                if (presentation != null) {
+                    presentation.disableOverlayStandaloneMode();
+                }
+            }
+        }
+    };
 
     private final BroadcastReceiver batteryReceiver = new BroadcastReceiver() {
         @Override
@@ -56,22 +72,29 @@ public class SubScreenService extends Service {
                 int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
                 int pct = (level >= 0 && scale > 0) ? (level * 100) / scale : 50;
                 presentation.overlayPageManager.show(new Charging(pct), context, presentation.getRearDisplay());
+                notifyOverlayStatus(true);
 
-                final boolean sleepOnDismiss = chargingFromSleep;
-                handler.postDelayed(() -> {
+                chargingDismissRunnable = () -> {
                     if (presentation != null) {
                         presentation.overlayPageManager.dismiss("charging");
                     }
-                    if (sleepOnDismiss) {
+                    notifyOverlayStatus(false);
+                    if (chargingFromSleep) {
                         sendBroadcast(new Intent("top.mlyr.subscreen.SLEEP"));
                         chargingFromSleep = false;
                     }
-                }, 4000);
+                };
+                handler.postDelayed(chargingDismissRunnable, 4000);
             } else if (!charging) {
+                if (chargingDismissRunnable != null) {
+                    handler.removeCallbacks(chargingDismissRunnable);
+                    chargingDismissRunnable = null;
+                }
                 boolean wasFromSleep = chargingFromSleep;
                 chargingNotified = false;
                 chargingFromSleep = false;
                 presentation.overlayPageManager.dismiss("charging");
+                notifyOverlayStatus(false);
                 if (wasFromSleep) {
                     sendBroadcast(new Intent("top.mlyr.subscreen.SLEEP"));
                 }
@@ -95,6 +118,8 @@ public class SubScreenService extends Service {
         startForeground(NOTIFY_ID, buildNotification());
         createPresentation();
         registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        registerReceiver(overlayDismissReceiver,
+                new IntentFilter("top.mlyr.subscreen.OVERLAY_EXIT_STANDALONE"), RECEIVER_EXPORTED);
     }
 
     @Override
@@ -117,6 +142,7 @@ public class SubScreenService extends Service {
     public void onDestroy() {
         instance = null;
         try { unregisterReceiver(batteryReceiver); } catch (Throwable ignored) {}
+        try { unregisterReceiver(overlayDismissReceiver); } catch (Throwable ignored) {}
         if (presentation != null) {
             presentation.dismiss();
             presentation = null;
@@ -136,6 +162,10 @@ public class SubScreenService extends Service {
         presentation = new HostPresentation(this, rear);
         presentation.setupAndShow(new DesktopPage());
         // sendKeeperBinder();  // disabled — crash loop risk, re-enable when stable
+    }
+
+    private void notifyOverlayStatus(boolean active) {
+        sendBroadcast(new Intent("top.mlyr.subscreen.OVERLAY_STATUS").putExtra("active", active));
     }
 
     private void sendKeeperBinder() {
