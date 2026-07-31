@@ -13,8 +13,6 @@ public class SubscreenHook implements IXposedHookLoadPackage {
     private static final String TAG = "SubscreenHook";
     private static Object cachedPms;
     private static boolean receiverRegistered;
-    private static android.os.Messenger pushTarget;
-    private static volatile boolean overlayActive;
     private static android.content.Context serviceCtx;
 
     static {
@@ -142,31 +140,48 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                 XposedBridge.log("SubscreenHook: PMS init FAILED: " + t.getClass().getSimpleName());
             }
 
-            // Hook BinderService.goToSleepWithDisplayId — intercept system-initiated
-            // sleep on Display #1 when an overlay (e.g. charging animation) is active.
-            // Only blocks reason=6 (double-tap gesture). Our own sleep (reason=5) passes.
+            // Hook BinderService — intercept system-initiated double-tap sleep & wake
+            // on Display #1. Block the system action and relay a UserDoubleClick event
+            // to the state machine. Our own power calls (reason=5) pass through.
             try {
                 Class<?> binderSvc = XposedHelpers.findClass(
                         "com.android.server.power.PowerManagerService$BinderService",
                         lpparam.classLoader);
+
+                // Intercept system-initiated SLEEP (double-tap on sub-screen → goToSleep).
                 XposedHelpers.findAndHookMethod(binderSvc, "goToSleepWithDisplayId",
                         int.class, long.class, int.class, int.class,
                         new XC_MethodHook() {
                             @Override
                             protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
-                                if (!overlayActive) return;
                                 int displayId = (int) param.args[0];
                                 int reason = (int) param.args[2];
                                 if (displayId == 1 && reason == 6) {
-                                    XposedBridge.log("SubscreenHook: BLOCKED goToSleep (overlay active)");
                                     param.setResult(null);
-                                    sendBlockedDismiss(serviceCtx);
+                                    relayUserDoubleClick();
                                 }
                             }
                         });
-                Log.i(TAG, "Hook installed: BinderService.goToSleepWithDisplayId (overlay guard)");
+                Log.i(TAG, "Hook installed: goToSleepWithDisplayId (UserDoubleClick relay)");
+
+                // Intercept system-initiated WAKE (double-tap when screen is OFF).
+                // DisplayId is the 5th parameter (index 4).
+                XposedHelpers.findAndHookMethod(binderSvc, "wakeUpWithDisplayId",
+                        long.class, int.class, String.class, String.class, int.class,
+                        new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                                int displayId = (int) param.args[4];
+                                int reason = (int) param.args[1];
+                                if (displayId == 1 && reason == 6) {
+                                    param.setResult(null);
+                                    relayUserDoubleClick();
+                                }
+                            }
+                        });
+                Log.i(TAG, "Hook installed: wakeUpWithDisplayId (UserDoubleClick relay)");
             } catch (Throwable t) {
-                Log.w(TAG, "Hook SKIP goToSleepWithDisplayId: " + t.getMessage());
+                Log.w(TAG, "Hook SKIP BinderService double-click relay: " + t.getMessage());
             }
 
             Log.i(TAG, "handleLoadPackage: ALL HOOKS DONE. cachedPms="
@@ -245,12 +260,13 @@ public class SubscreenHook implements IXposedHookLoadPackage {
         XposedBridge.log(sb.toString());
     }
 
-    private static void sendBlockedDismiss(android.content.Context ctx) {
+    private static void relayUserDoubleClick() {
         try {
-            if (ctx != null) {
+            if (serviceCtx != null) {
+                XposedBridge.log("SubscreenHook: relay UserDoubleClick → state machine");
                 android.content.Intent i = new android.content.Intent(
-                        "top.mlyr.subscreen.OVERLAY_EXIT_STANDALONE");
-                ctx.sendBroadcast(i);
+                        "top.mlyr.subscreen.EVENT_USER_DOUBLE_CLICK");
+                serviceCtx.sendBroadcast(i);
             }
         } catch (Throwable ignored) {}
     }
@@ -365,7 +381,6 @@ public class SubscreenHook implements IXposedHookLoadPackage {
             filter.addAction("top.mlyr.subscreen.BRIGHTNESS");
             filter.addAction("top.mlyr.subscreen.AUTO_BRIGHTNESS");
             filter.addAction("top.mlyr.subscreen.GET_BRIGHTNESS");
-            filter.addAction("top.mlyr.subscreen.OVERLAY_STATUS");
             // REGISTER_KEEPER disabled — death callback loop risk
             // filter.addAction("top.mlyr.subscreen.REGISTER_KEEPER");
 
@@ -392,7 +407,6 @@ public class SubscreenHook implements IXposedHookLoadPackage {
 
                         android.os.Messenger replyTo = intent.getParcelableExtra("replyTo");
                         if (replyTo != null) {
-                            pushTarget = replyTo;
                             int requestId = intent.getIntExtra("requestId", 0);
                             try {
                                 android.os.Message msg = android.os.Message.obtain();
@@ -444,10 +458,6 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                             Log.e(TAG, action + " FAILED: " + t.getClass().getSimpleName()
                                     + " " + t.getMessage());
                         }
-                        return;
-                    }
-                    if ("top.mlyr.subscreen.OVERLAY_STATUS".equals(action)) {
-                        overlayActive = intent.getBooleanExtra("active", false);
                         return;
                     }
                     // REGISTER_KEEPER disabled — death callback loop risk
@@ -535,23 +545,5 @@ public class SubscreenHook implements IXposedHookLoadPackage {
         }
     }
 
-    private static void sendToApk(int what, String key, Object value) {
-        if (pushTarget == null) {
-            Log.w(TAG, "sendToApk: pushTarget is NULL, cannot send");
-            return;
-        }
-        try {
-            android.os.Message msg = android.os.Message.obtain();
-            msg.what = what;
-            if (value instanceof Integer) { msg.arg1 = (Integer) value; }
-            else if (value instanceof Float) { msg.getData().putFloat(key, (Float) value); }
-            else if (value instanceof Boolean) { msg.getData().putBoolean(key, (Boolean) value); }
-            else if (value instanceof String) { msg.getData().putString(key, (String) value); }
-            pushTarget.send(msg);
-            Log.d(TAG, "sendToApk: what=" + what + " key=" + key + " sent OK");
-        } catch (Throwable t) {
-            Log.e(TAG, "sendToApk FAILED: " + t.getMessage());
-            XposedBridge.log("SubscreenHook: sendToApk FAILED: " + t.getMessage());
-        }
-    }
+
 }

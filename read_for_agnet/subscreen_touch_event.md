@@ -359,3 +359,43 @@ PowerManagerService.handleRearSandman(PowerManagerService.java:4300)
 ---
 
 *本文档仅基于反编译源码的客观事实记录。涉及的行号对应 Xiaomi 17 Pro HyperOS 3.0.315.0 的 `miui-services.jar` 和 `services.jar`。系统版本差异可能导致行号变化。*
+
+---
+
+## 十、双击手势禁用黑名单（与应用层集成相关）
+
+### 10.1 系统已有的黑名单
+
+`MiuiSubscreenDoubleTapGesture` 行 35–41 硬编码了 `PACKAGE_WITHOUT_DOUBLE_TAP_GESTURE`：
+
+```java
+private static final ArrayList<String> PACKAGE_WITHOUT_DOUBLE_TAP_GESTURE = new ArrayList<>();
+static {
+    PACKAGE_WITHOUT_DOUBLE_TAP_GESTURE.add("com.android.power.coverguide_1");
+    PACKAGE_WITHOUT_DOUBLE_TAP_GESTURE.add(AccessController.PACKAGE_CAMERA);
+    PACKAGE_WITHOUT_DOUBLE_TAP_GESTURE.add(AccessController.PACKAGE_GALLERY);
+    PACKAGE_WITHOUT_DOUBLE_TAP_GESTURE.add("com.miui.mediaviewer");
+    PACKAGE_WITHOUT_DOUBLE_TAP_GESTURE.add("com.xiaomi.aiasst.vision");
+    PACKAGE_WITHOUT_DOUBLE_TAP_GESTURE.add("com.xiaomi.smarthome");
+}
+```
+
+当这些应用包名的 Activity 获取焦点时，`onFocusedWindowChanged`（行 139–165）将 `mGestureEnable` 设为 `false`，双击手势被完全禁用。离开这些应用后自动恢复。这是系统级行为，不由 SubDashboard 控制。
+
+### 10.2 与 SubDashboard 的交互
+
+我们的 v7 架构通过 Hook `goToSleepWithDisplayId(reason=6)` 和 `wakeUpWithDisplayId(reason=6)` 拦截双击并 relay UserDoubleClick。
+
+**关键事实**：我们的 Hook 拦截的是 PMS 层的 sleep/wake 调用——无论 `MiuiSubscreenDoubleTapGesture` 的 `mGestureEnable` 是 true 还是 false，无论系统是否检测为双击手势，只要最终有 `reason=6` 且 `displayId=1` 的 PMS 调用，我们就拦截。反过来，如果系统层禁用了手势（黑名单应用在前台），就不会有 PMS 调用产生，我们的 Hook 也不会触发——行为与预期一致。
+
+**潜在风险**：系统其他组件可能也通过 `reason=6` 触发放背屏的 sleep/wake——当我们的 Hook 无条件拦截 `reason==6 && displayId==1` 时，以下场景可能受影响（均为推测，未经实测验证）：
+
+- 系统相机/手电筒启动时是否操作 back display power
+- 某些 MIUI 定制功能是否通过同一通道控制背屏
+- 第三方应用通过反射调用 `PowerManager.goToSleep(1, ...)` 时也会被拦截
+
+**缓解方向**（若将来发现冲突）：
+- 在 Hook 中增加状态机状态感知（需将状态同步到 system_server 侧）
+- 或只拦截来自 `MiuiSubscreenDoubleTapGesture` 路径的调用（通过调用栈判断 caller）
+
+当前未发现任何实际冲突，保持无条件拦截。此条目记录备查。

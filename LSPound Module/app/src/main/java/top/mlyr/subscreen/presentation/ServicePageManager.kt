@@ -34,4 +34,10 @@ class ServicePageManager(private val container: ViewGroup) {
     fun getCurrentId(): String? = currentId
 
     fun getCurrentPage(): ServicePage? = currentId?.let { pages[it] }
+
+    fun clear() {
+        getCurrentPage()?.onDetach()
+        container.removeAllViews()
+        currentId = null
+    }
 }

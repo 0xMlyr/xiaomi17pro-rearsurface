@@ -2,6 +2,8 @@ package top.mlyr.subscreen.presentation
 
 import android.app.Presentation
 import android.content.Context
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.hardware.display.DisplayManager
 import android.os.Bundle
 import android.view.Display
@@ -34,8 +36,6 @@ class HostPresentation(private val ctx: Context, private val rearDisplay: Displa
     var isScreenOn = false
         private set
 
-    private var overlayStandaloneMode = false
-
     private lateinit var dm: DisplayManager
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -44,9 +44,15 @@ class HostPresentation(private val ctx: Context, private val rearDisplay: Displa
         savedStateController.performRestore(savedInstanceState)
         lifecycleRegistry.currentState = Lifecycle.State.CREATED
 
+        window?.setBackgroundDrawable(ColorDrawable(Color.BLACK))
+
         val root = FrameLayout(ctx)
         root.setViewTreeLifecycleOwner(this)
         root.setViewTreeSavedStateRegistryOwner(this)
+
+        root.addView(createBackgroundLayer(ctx), FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+
         setContentView(root)
 
         val appLayer = FrameLayout(ctx)
@@ -72,33 +78,44 @@ class HostPresentation(private val ctx: Context, private val rearDisplay: Displa
         dm.registerDisplayListener(displayListener, null)
     }
 
+    /**
+     * Show the presentation window and set initial lifecycle.
+     * This does NOT create a ServicePage — the state machine controls that.
+     */
+    fun setup() {
+        show()
+        lifecycleRegistry.currentState = Lifecycle.State.STARTED
+    }
+
+    fun createAndShowServicePage(page: ServicePage) {
+        if (!this::servicePageManager.isInitialized) return
+        servicePageManager.register(page)
+        servicePageManager.switchTo(page.id, rearDisplay, isScreenOn)
+        if (isScreenOn) {
+            lifecycleRegistry.currentState = Lifecycle.State.RESUMED
+        }
+    }
+
+    fun removeServicePage() {
+        if (!this::servicePageManager.isInitialized) return
+        servicePageManager.clear()
+        lifecycleRegistry.currentState = Lifecycle.State.STARTED
+    }
+
+    fun showOverlayPage(page: OverlayPage) {
+        if (!this::overlayPageManager.isInitialized) return
+        overlayPageManager.show(page, ctx, rearDisplay)
+    }
+
+    fun dismissOverlayPage(id: String) {
+        if (!this::overlayPageManager.isInitialized) return
+        overlayPageManager.dismiss(id)
+    }
+
     fun setKeepAwake(on: Boolean) {
         val w = window ?: return
         if (on) w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else w.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-    }
-
-    fun setupAndShow(page: ServicePage) {
-        show()
-        lifecycleRegistry.currentState = Lifecycle.State.STARTED
-        lifecycleRegistry.currentState = Lifecycle.State.RESUMED
-        servicePageManager.register(page)
-        servicePageManager.switchTo(page.id, rearDisplay, isScreenOn)
-    }
-
-    fun enableOverlayStandaloneMode() {
-        overlayStandaloneMode = true
-        overlayPageManager.setStandaloneMode(true)
-    }
-
-    fun disableOverlayStandaloneMode() {
-        if (!overlayStandaloneMode) return
-        overlayStandaloneMode = false
-        overlayPageManager.setStandaloneMode(false)
-        if (isScreenOn) {
-            lifecycleRegistry.currentState = Lifecycle.State.RESUMED
-        }
-        servicePageManager.getCurrentPage()?.onDisplayStateChanged(isScreenOn)
     }
 
     fun getRearDisplay(): Display = rearDisplay
@@ -111,19 +128,6 @@ class HostPresentation(private val ctx: Context, private val rearDisplay: Displa
             val nowOn = rearDisplay.state == Display.STATE_ON
             if (nowOn != isScreenOn) {
                 isScreenOn = nowOn
-
-                if (overlayStandaloneMode) {
-                    if (!nowOn) {
-                        // Screen → OFF: the overlay session is done, exit standalone mode
-                        overlayStandaloneMode = false
-                        overlayPageManager.setStandaloneMode(false)
-                        lifecycleRegistry.currentState = Lifecycle.State.STARTED
-                        servicePageManager.getCurrentPage()?.onDisplayStateChanged(false)
-                    }
-                    // Skip ServicePage lifecycle while in standalone mode
-                    return
-                }
-
                 if (nowOn) {
                     lifecycleRegistry.currentState = Lifecycle.State.RESUMED
                 } else {

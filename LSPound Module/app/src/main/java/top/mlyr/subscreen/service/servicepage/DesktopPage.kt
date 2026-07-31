@@ -158,13 +158,15 @@ fun PixelClock(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var hour by remember { mutableStateOf("00") }
     var minute by remember { mutableStateOf("00") }
+    val hourFmt = remember { SimpleDateFormat("HH", Locale.getDefault()) }
+    val minuteFmt = remember { SimpleDateFormat("mm", Locale.getDefault()) }
 
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 val now = Date()
-                hour = SimpleDateFormat("HH", Locale.getDefault()).format(now)
-                minute = SimpleDateFormat("mm", Locale.getDefault()).format(now)
+                hour = hourFmt.format(now)
+                minute = minuteFmt.format(now)
                 kotlinx.coroutines.delay(500)
             }
         }
