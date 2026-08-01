@@ -79,5 +79,9 @@ class Charging(private val batteryPct: Int) : OverlayPage("charging") {
         } catch (_: Throwable) {}
     }
 
-    override fun onDismiss(view: View) {}
+    override fun onDismiss(view: View) {
+        val rv = view as? RiveAnimationView ?: return
+        try { rv.stop() } catch (_: Throwable) {}
+        try { rv.controller?.release() } catch (_: Throwable) {}
+    }
 }

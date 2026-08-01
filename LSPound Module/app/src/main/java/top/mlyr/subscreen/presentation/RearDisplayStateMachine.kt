@@ -46,6 +46,8 @@ class RearDisplayStateMachine(
     private var overlayTimeout: Runnable? = null
     private var serviceTimeout: Runnable? = null
     private var pendingOverlay: OverlayPage? = null
+    private var pendingScreenOff = false
+    private var skipSleep = false
 
     fun transition(event: Event) {
         val old = currentState
@@ -57,6 +59,7 @@ class RearDisplayStateMachine(
         when (old) {
             State.OFF -> when (event) {
                 is Event.UserDoubleClick -> {
+                    screenOn()
                     showService(homePageSupplier(display))
                     currentState = State.SERVICE_ONLY
                 }
@@ -113,7 +116,9 @@ class RearDisplayStateMachine(
         }
 
         Log.d(TAG, " → $currentState")
-        notifyState(currentState)
+        if (currentState != old) {
+            notifyState(currentState)
+        }
     }
 
     private fun notifyState(state: State) {
@@ -131,7 +136,25 @@ class RearDisplayStateMachine(
     }
 
     private fun screenOff() {
+        if (skipSleep) return
+        pendingScreenOff = true
         ctx.sendBroadcast(Intent("top.mlyr.subscreen.SLEEP"))
+    }
+
+    fun handleDisplayOff() {
+        if (pendingScreenOff) {
+            pendingScreenOff = false
+            return
+        }
+        cancelOverlayTimeout()
+        skipSleep = true
+        when (currentState) {
+            State.OVERLAY_ONLY -> transition(Event.OverlayFinished)
+            State.SERVICE_ONLY -> transition(Event.ServiceTimeout)
+            State.OVERLAY_ON_SERVICE -> transition(Event.ServiceTimeout)
+            State.OFF -> {}
+        }
+        skipSleep = false
     }
 
     private fun showService(page: ServicePage) {

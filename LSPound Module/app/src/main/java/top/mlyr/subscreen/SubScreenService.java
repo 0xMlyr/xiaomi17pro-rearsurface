@@ -108,6 +108,7 @@ public class SubScreenService extends Service {
         presentation.setup();
         stateMachine = new RearDisplayStateMachine(this, presentation,
                 d -> new top.mlyr.subscreen.service.servicepage.DesktopPage());
+        presentation.setOnDisplayOffCallback(stateMachine::handleDisplayOff);
     }
 
     @Override

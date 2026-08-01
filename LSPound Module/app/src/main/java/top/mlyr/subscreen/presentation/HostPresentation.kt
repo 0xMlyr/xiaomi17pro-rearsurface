@@ -36,6 +36,8 @@ class HostPresentation(private val ctx: Context, private val rearDisplay: Displa
     var isScreenOn = false
         private set
 
+    var onDisplayOffCallback: Runnable? = null
+
     private lateinit var dm: DisplayManager
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -132,6 +134,7 @@ class HostPresentation(private val ctx: Context, private val rearDisplay: Displa
                     lifecycleRegistry.currentState = Lifecycle.State.RESUMED
                 } else {
                     lifecycleRegistry.currentState = Lifecycle.State.STARTED
+                    onDisplayOffCallback?.run()
                 }
                 servicePageManager.getCurrentPage()?.onDisplayStateChanged(nowOn)
             }

@@ -45,10 +45,10 @@ class MainActivity : ComponentActivity() {
             ) {
                 MainScreen(
                     onSleep = {
-                        sendBroadcast(Intent("top.mlyr.subscreen.SLEEP"))
+                        sendBroadcast(Intent("top.mlyr.subscreen.EVENT_USER_DOUBLE_CLICK"))
                     },
                     onWake = {
-                        sendBroadcast(Intent("top.mlyr.subscreen.WAKE"))
+                        sendBroadcast(Intent("top.mlyr.subscreen.EVENT_USER_DOUBLE_CLICK"))
                     },
                     onBrightnessChanged = { value, fromUser ->
                         if (fromUser) {
@@ -238,6 +238,38 @@ fun MainScreen(
                     onCheckedChange = {
                         keepAwake = it
                         onKeepAwakeChanged(it)
+                    }
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            val prefs = context.getSharedPreferences("subdashboard", android.content.Context.MODE_PRIVATE)
+            var coverBlock by remember {
+                mutableStateOf(prefs.getBoolean("cover_block", true))
+            }
+
+            // Sync initial value with the hook on app start
+            LaunchedEffect(Unit) {
+                val i = Intent("top.mlyr.subscreen.COVER_BLOCK")
+                i.putExtra("block", coverBlock)
+                context.sendBroadcast(i)
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("禁用背屏保护", style = MaterialTheme.typography.bodySmall)
+                Switch(
+                    checked = coverBlock,
+                    onCheckedChange = {
+                        coverBlock = it
+                        prefs.edit().putBoolean("cover_block", it).apply()
+                        val i = Intent("top.mlyr.subscreen.COVER_BLOCK")
+                        i.putExtra("block", it)
+                        context.sendBroadcast(i)
                     }
                 )
             }

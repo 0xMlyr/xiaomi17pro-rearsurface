@@ -15,6 +15,7 @@ public class SubscreenHook implements IXposedHookLoadPackage {
     private static boolean receiverRegistered;
     private static android.content.Context serviceCtx;
     private static volatile String cachedState = "OFF";
+    private static volatile boolean coverBlocked = true;
     private static volatile Object cachedPsr; // ProcessStateRecord ref for procState guard
     private static volatile java.lang.reflect.Field appField;
     private static volatile java.lang.reflect.Field nameField;
@@ -62,6 +63,7 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                         new XC_MethodHook() {
                             @Override
                             protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                                if (param.args.length < 3) return;
                                 android.view.WindowManager.LayoutParams attrs =
                                         (android.view.WindowManager.LayoutParams) param.args[2];
                                 int type = attrs.type;
@@ -93,6 +95,7 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                         new XC_MethodHook() {
                             @Override
                             protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                                if (param.args.length < 4) return;
                                 int type = (int) param.args[1];
                                 int displayId = (int) param.args[2];
 
@@ -154,6 +157,7 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                         new XC_MethodHook() {
                             @Override
                             protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                                if (param.args.length != 4) return;
                                 int displayId = (int) param.args[0];
                                 int reason = (int) param.args[2];
                                 if (displayId == 1 && reason == 6) {
@@ -178,6 +182,7 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                         new XC_MethodHook() {
                             @Override
                             protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                                if (param.args.length != 5) return;
                                 int displayId = (int) param.args[4];
                                 int reason = (int) param.args[1];
                                 if (displayId == 1 && reason == 6) {
@@ -220,6 +225,41 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                 XposedBridge.log("[whitelist] hook installed: ProcessPolicy.systemReady");
             } catch (Throwable t) {
                 XposedBridge.log("[whitelist] hook FAILED: " + t.getMessage());
+            }
+
+            // ── Disable rear screen cover (back screen protection) ──────────
+            try {
+                try {
+                    Class<?> atClass = Class.forName("android.app.ActivityThread");
+                    Object atObj = atClass.getMethod("currentActivityThread").invoke(null);
+                    android.content.Context sysCtx = (android.content.Context)
+                            atClass.getMethod("getSystemContext").invoke(atObj);
+                    coverBlocked = android.provider.Settings.Secure.getInt(
+                            sysCtx.getContentResolver(), "subscreen_cover_block", 1) == 1;
+                    Log.i(TAG, "COVER: initial value read, coverBlocked=" + coverBlocked);
+                } catch (Throwable t) {
+                    coverBlocked = true;
+                    Log.w(TAG, "COVER: failed to read initial, defaulting true");
+                }
+
+                Class<?> dscm = XposedHelpers.findClass(
+                        "com.android.server.power.DualScreenCoverManager",
+                        lpparam.classLoader);
+                XposedHelpers.findAndHookMethod(dscm, "showCoverView",
+                        int.class,
+                        new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                int displayId = (int) param.args[0];
+                                if (displayId == 1 && coverBlocked) {
+                                    param.setResult(null);
+                                    Log.d(TAG, "COVER: blocked showCoverView on display 1");
+                                }
+                            }
+                        });
+                Log.i(TAG, "Hook installed: DSCM.showCoverView");
+            } catch (Throwable t) {
+                Log.w(TAG, "Hook SKIP showCoverView: " + t.getMessage());
             }
 
             // ── procState / adj guard ─────────────────────────────────────
@@ -458,6 +498,7 @@ public class SubscreenHook implements IXposedHookLoadPackage {
             filter.addAction("top.mlyr.subscreen.GET_BRIGHTNESS");
             filter.addAction("top.mlyr.subscreen.REGISTER_KEEPER");
             filter.addAction("top.mlyr.subscreen.STATE_SYNC");
+            filter.addAction("top.mlyr.subscreen.COVER_BLOCK");
 
             ctx.registerReceiver(new android.content.BroadcastReceiver() {
                 @Override
@@ -509,6 +550,7 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                                 + (cachedPms != null ? "SET" : "NULL"));
                         if (cachedPms == null) {
                             Log.e(TAG, action + ": cachedPms is NULL, cannot execute!");
+                            XposedBridge.log("[pmsoff] " + action + " ignored — PMS not captured yet");
                             return;
                         }
                         try {
@@ -539,6 +581,16 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                         cachedState = intent.getStringExtra("state");
                         return;
                     }
+                    if ("top.mlyr.subscreen.COVER_BLOCK".equals(action)) {
+                        boolean block = intent.getBooleanExtra("block", true);
+                        coverBlocked = block;
+                        try {
+                            android.provider.Settings.Secure.putInt(
+                                    c.getContentResolver(), "subscreen_cover_block", block ? 1 : 0);
+                        } catch (Throwable ignored) {}
+                        Log.d(TAG, "COVER_BLOCK: set to " + block);
+                        return;
+                    }
                     if ("top.mlyr.subscreen.REGISTER_KEEPER".equals(action)) {
                         android.os.Bundle extras = intent.getExtras();
                         android.os.IBinder binder = extras != null ? extras.getBinder("binder") : null;
@@ -546,7 +598,7 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                     }
                 }
             }, filter, android.content.Context.RECEIVER_EXPORTED);
-            Log.i(TAG, "registerCommandReceiver: SUCCESS — 8 actions registered");
+            Log.i(TAG, "registerCommandReceiver: SUCCESS — 7 actions registered");
         } catch (Throwable t) {
             Log.e(TAG, "registerCommandReceiver FAILED: " + t.getClass().getSimpleName()
                     + " " + t.getMessage());
@@ -554,6 +606,7 @@ public class SubscreenHook implements IXposedHookLoadPackage {
     }
 
     private static void setRearBrightness(float value) {
+        android.os.Parcel data = null;
         try {
             java.lang.reflect.Method getService = Class.forName("android.os.ServiceManager")
                     .getMethod("getService", String.class);
@@ -563,16 +616,17 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                 return;
             }
 
-            android.os.Parcel data = android.os.Parcel.obtain();
+            data = android.os.Parcel.obtain();
             data.writeInterfaceToken("android.view.android.hardware.display.IDisplayManager");
             data.writeInt(1);
             data.writeFloat(Math.max(0.0f, Math.min(1.0f, value)));
             boolean ok = display.transact(16777200, data, null, 0);
             Log.d(TAG, "setRearBrightness: transact(16777200)=" + ok + " val=" + value);
-            data.recycle();
         } catch (Throwable t) {
             Log.e(TAG, "setRearBrightness FAILED: " + t.getClass().getSimpleName()
                     + " " + t.getMessage());
+        } finally {
+            if (data != null) data.recycle();
         }
     }
 
@@ -582,16 +636,20 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                     "sub_display_screen_brightness_mode", enable ? 1 : 0);
             Log.d(TAG, "setAutoBrightness: Settings.Secure putInt OK, enable=" + enable);
             if (!enable) {
-                java.lang.reflect.Method getService = Class.forName("android.os.ServiceManager")
-                        .getMethod("getService", String.class);
-                android.os.IBinder display = (android.os.IBinder) getService.invoke(null, "display");
-                if (display != null) {
-                    android.os.Parcel data = android.os.Parcel.obtain();
-                    data.writeInterfaceToken("android.view.android.hardware.display.IDisplayManager");
-                    data.writeInt(1);
-                    boolean ok = display.transact(16777214, data, null, 0);
-                    Log.d(TAG, "setAutoBrightness: RESET_AUTO transact(16777214)=" + ok);
-                    data.recycle();
+                android.os.Parcel data = null;
+                try {
+                    java.lang.reflect.Method getService = Class.forName("android.os.ServiceManager")
+                            .getMethod("getService", String.class);
+                    android.os.IBinder display = (android.os.IBinder) getService.invoke(null, "display");
+                    if (display != null) {
+                        data = android.os.Parcel.obtain();
+                        data.writeInterfaceToken("android.view.android.hardware.display.IDisplayManager");
+                        data.writeInt(1);
+                        boolean ok = display.transact(16777214, data, null, 0);
+                        Log.d(TAG, "setAutoBrightness: RESET_AUTO transact(16777214)=" + ok);
+                    }
+                } finally {
+                    if (data != null) data.recycle();
                 }
             }
         } catch (Throwable t) {
@@ -600,6 +658,8 @@ public class SubscreenHook implements IXposedHookLoadPackage {
     }
 
     private static float getRearBrightness() {
+        android.os.Parcel data = null;
+        android.os.Parcel reply = null;
         try {
             java.lang.reflect.Method getService = Class.forName("android.os.ServiceManager")
                     .getMethod("getService", String.class);
@@ -609,21 +669,22 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                 return 0.5f;
             }
 
-            android.os.Parcel data = android.os.Parcel.obtain();
-            android.os.Parcel reply = android.os.Parcel.obtain();
+            data = android.os.Parcel.obtain();
+            reply = android.os.Parcel.obtain();
             data.writeInterfaceToken("android.view.android.hardware.display.IDisplayManager");
             data.writeInt(1);
             display.transact(16777202, data, reply, 0);
             float[] fArr = new float[4];
             reply.readFloatArray(fArr);
             float val = fArr[3];
-            reply.recycle();
-            data.recycle();
             Log.d(TAG, "getRearBrightness: transact(16777202) OK, val=" + val);
             return val;
         } catch (Throwable t) {
             Log.e(TAG, "getRearBrightness FAILED: " + t.getMessage());
             return 0.5f;
+        } finally {
+            if (reply != null) reply.recycle();
+            if (data != null) data.recycle();
         }
     }
 
