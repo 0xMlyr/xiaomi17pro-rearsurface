@@ -14,6 +14,7 @@ public class SubscreenHook implements IXposedHookLoadPackage {
     private static Object cachedPms;
     private static boolean receiverRegistered;
     private static android.content.Context serviceCtx;
+    private static volatile String cachedState = "OFF";
 
     static {
         XposedBridge.log("SubscreenHook loaded successfully");
@@ -130,10 +131,6 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                             }
                         });
                 Log.i(TAG, "Hook installed: PMS.handleDualScreenCoverEvent");
-
-                // Diagnostic: trace callers of wakePowerGroupLocked & sleepPowerGroupLocked for Display #1
-                // Read-only hooks — no behavior modification, defense programming enforced.
-                installWakeSleepProbe(pmsClass);
             } catch (Throwable t) {
                 Log.e(TAG, "PMS hook FAILED: " + t.getClass().getSimpleName()
                         + " " + t.getMessage());
@@ -157,8 +154,15 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                                 int displayId = (int) param.args[0];
                                 int reason = (int) param.args[2];
                                 if (displayId == 1 && reason == 6) {
-                                    param.setResult(null);
-                                    relayUserDoubleClick();
+                                    if ("OVERLAY_ONLY".equals(cachedState)) {
+                                        param.setResult(null);
+                                        relayUserDoubleClick();
+                                    }
+                                    // SERVICE_ONLY / OVERLAY_ON_SERVICE: let system sleep
+                                    // through, then relay so the state machine cleans up.
+                                    if (!"OVERLAY_ONLY".equals(cachedState)) {
+                                        relayUserDoubleClick();
+                                    }
                                 }
                             }
                         });
@@ -174,14 +178,45 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                                 int displayId = (int) param.args[4];
                                 int reason = (int) param.args[1];
                                 if (displayId == 1 && reason == 6) {
-                                    param.setResult(null);
-                                    relayUserDoubleClick();
+                                    if ("OFF".equals(cachedState)) {
+                                        // Let the system wake; relay so the state machine
+                                        // transitions OFF→SERVICE_ONLY.
+                                        relayUserDoubleClick();
+                                    }
+                                    // Non-OFF: screen already ON, let through.
                                 }
                             }
                         });
                 Log.i(TAG, "Hook installed: wakeUpWithDisplayId (UserDoubleClick relay)");
             } catch (Throwable t) {
                 Log.w(TAG, "Hook SKIP BinderService double-click relay: " + t.getMessage());
+            }
+
+            // Lock our app process via MIUI's ProcessPolicy to prevent
+            // standby-bucket degradation when the main screen is off.
+            try {
+                Class<?> ppClass = XposedHelpers.findClass(
+                        "com.android.server.am.ProcessPolicy",
+                        lpparam.classLoader);
+                XposedHelpers.findAndHookMethod(ppClass, "systemReady",
+                        android.content.Context.class,
+                        new XC_MethodHook() {
+                            @Override
+                            protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                                try {
+                                    XposedHelpers.callMethod(param.thisObject,
+                                            "updateApplicationLockedState",
+                                            "top.mlyr.subscreencenter", -100, true);
+                                    Object list = XposedHelpers.callMethod(param.thisObject,
+                                            "getLockedApplication", -100);
+                                    XposedBridge.log(
+                                            "[whitelist] process locked. lockedApps=" + list);
+                                } catch (Throwable ignored) {}
+                            }
+                        });
+                XposedBridge.log("[whitelist] hook installed: ProcessPolicy.systemReady");
+            } catch (Throwable t) {
+                XposedBridge.log("[whitelist] hook FAILED: " + t.getMessage());
             }
 
             Log.i(TAG, "handleLoadPackage: ALL HOOKS DONE. cachedPms="
@@ -200,70 +235,9 @@ public class SubscreenHook implements IXposedHookLoadPackage {
         }
     }
 
-    /**
-     * Read-only diagnostic probe: logs stack traces when PMS wakes or sleeps Display #1.
-     * No behaviour modified; all paths wrapped in try/catch to prevent system_server faults.
-     * Remove after investigation is complete.
-     */
-    private static void installWakeSleepProbe(Class<?> pmsClass) {
-        Class<?> pgClass;
-        try {
-            pgClass = pmsClass.getClassLoader().loadClass(
-                    "com.android.server.power.PowerGroup");
-        } catch (Throwable t) {
-            XposedBridge.log("SubscreenHook: probe FAILED PowerGroup load: " + t.getMessage());
-            return;
-        }
-
-        try {
-            XposedHelpers.findAndHookMethod(pmsClass, "wakePowerGroupLocked",
-                    pgClass, long.class, int.class, String.class, int.class, String.class, int.class,
-                    newProbe(true));
-            XposedBridge.log("SubscreenHook: probe installed wakePowerGroupLocked");
-        } catch (Throwable t) {
-            XposedBridge.log("SubscreenHook: probe FAILED wakePowerGroupLocked: " + t.getMessage());
-        }
-
-        try {
-            XposedHelpers.findAndHookMethod(pmsClass, "sleepPowerGroupLocked",
-                    pgClass, long.class, int.class, int.class,
-                    newProbe(false));
-            XposedBridge.log("SubscreenHook: probe installed sleepPowerGroupLocked");
-        } catch (Throwable t) {
-            XposedBridge.log("SubscreenHook: probe FAILED sleepPowerGroupLocked: " + t.getMessage());
-        }
-    }
-
-    private static XC_MethodHook newProbe(boolean isWake) {
-        final String tag = isWake ? "WAKESCR" : "SLEEPSRC";
-        return new XC_MethodHook() {
-            @Override
-            protected void afterHookedMethod(MethodHookParam param) throws Throwable {
-                try {
-                    Object pg = param.args[0];
-                    int gid = (int) XposedHelpers.callMethod(pg, "getGroupId");
-                    if (gid == 1) {
-                        logStack(tag + " [groupId=1]");
-                    }
-                } catch (Throwable ignored) {}
-            }
-        };
-    }
-
-    private static void logStack(String tag) {
-        StackTraceElement[] st = Thread.currentThread().getStackTrace();
-        StringBuilder sb = new StringBuilder(tag);
-        int limit = Math.min(st.length, 15);
-        for (int i = 0; i < limit; i++) {
-            sb.append("\n  ").append(st[i].toString());
-        }
-        XposedBridge.log(sb.toString());
-    }
-
     private static void relayUserDoubleClick() {
         try {
             if (serviceCtx != null) {
-                XposedBridge.log("SubscreenHook: relay UserDoubleClick → state machine");
                 android.content.Intent i = new android.content.Intent(
                         "top.mlyr.subscreen.EVENT_USER_DOUBLE_CLICK");
                 serviceCtx.sendBroadcast(i);
@@ -382,6 +356,7 @@ public class SubscreenHook implements IXposedHookLoadPackage {
             filter.addAction("top.mlyr.subscreen.AUTO_BRIGHTNESS");
             filter.addAction("top.mlyr.subscreen.GET_BRIGHTNESS");
             filter.addAction("top.mlyr.subscreen.REGISTER_KEEPER");
+            filter.addAction("top.mlyr.subscreen.STATE_SYNC");
 
             ctx.registerReceiver(new android.content.BroadcastReceiver() {
                 @Override
@@ -459,6 +434,10 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                         }
                         return;
                     }
+                    if ("top.mlyr.subscreen.STATE_SYNC".equals(action)) {
+                        cachedState = intent.getStringExtra("state");
+                        return;
+                    }
                     if ("top.mlyr.subscreen.REGISTER_KEEPER".equals(action)) {
                         android.os.Bundle extras = intent.getExtras();
                         android.os.IBinder binder = extras != null ? extras.getBinder("binder") : null;
@@ -466,7 +445,7 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                     }
                 }
             }, filter, android.content.Context.RECEIVER_EXPORTED);
-            Log.i(TAG, "registerCommandReceiver: SUCCESS — 7 actions registered");
+            Log.i(TAG, "registerCommandReceiver: SUCCESS — 8 actions registered");
         } catch (Throwable t) {
             Log.e(TAG, "registerCommandReceiver FAILED: " + t.getClass().getSimpleName()
                     + " " + t.getMessage());

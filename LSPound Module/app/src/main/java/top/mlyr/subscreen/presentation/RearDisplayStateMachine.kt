@@ -57,7 +57,6 @@ class RearDisplayStateMachine(
         when (old) {
             State.OFF -> when (event) {
                 is Event.UserDoubleClick -> {
-                    screenOn()
                     showService(homePageSupplier(display))
                     currentState = State.SERVICE_ONLY
                 }
@@ -114,6 +113,15 @@ class RearDisplayStateMachine(
         }
 
         Log.d(TAG, " → $currentState")
+        notifyState(currentState)
+    }
+
+    private fun notifyState(state: State) {
+        try {
+            ctx.sendBroadcast(
+                Intent("top.mlyr.subscreen.STATE_SYNC").putExtra("state", state.name)
+            )
+        } catch (_: Throwable) {}
     }
 
     // ── Actions ────────────────────────────────────────────────
