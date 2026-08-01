@@ -15,6 +15,9 @@ public class SubscreenHook implements IXposedHookLoadPackage {
     private static boolean receiverRegistered;
     private static android.content.Context serviceCtx;
     private static volatile String cachedState = "OFF";
+    private static volatile Object cachedPsr; // ProcessStateRecord ref for procState guard
+    private static volatile java.lang.reflect.Field appField;
+    private static volatile java.lang.reflect.Field nameField;
 
     static {
         XposedBridge.log("SubscreenHook loaded successfully");
@@ -219,6 +222,13 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                 XposedBridge.log("[whitelist] hook FAILED: " + t.getMessage());
             }
 
+            // ── procState / adj guard ─────────────────────────────────────
+            // Force our process to FOREGROUND_SERVICE so broadcasts are delivered
+            // immediately (not batched) and cgroup placement stays front-of-house.
+            // Hooks are scoped to our package only; non-matching calls cost a
+            // reference comparison (no reflection, no allocation).
+            installProcessStateGuard(lpparam.classLoader);
+
             Log.i(TAG, "handleLoadPackage: ALL HOOKS DONE. cachedPms="
                     + (cachedPms != null ? "SET" : "NULL")
                     + " receiverRegistered=" + receiverRegistered);
@@ -235,11 +245,102 @@ public class SubscreenHook implements IXposedHookLoadPackage {
         }
     }
 
+    /**
+     * Keep our process at PROCESS_STATE_FOREGROUND_SERVICE and low OOM adj
+     * so that broadcasts are delivered immediately and the cgroup stays active.
+     * Minimal overhead: a volatile reference comparison on every call;
+     * reflection-only on first-match (cached thereafter).
+     */
+    private static void installProcessStateGuard(ClassLoader cl) {
+        // ── procState hook (for LMKD / cgroup) ──────────────────────
+        try {
+            Class<?> psr = XposedHelpers.findClass(
+                    "com.android.server.am.ProcessStateRecord", cl);
+            XposedBridge.log("[procguard] ProcessStateRecord class found: " + psr.getName());
+            XposedHelpers.findAndHookMethod(psr, "setCurProcState", int.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                            try {
+                                Object self = param.thisObject;
+                                if (self == cachedPsr) {
+                                    int v = (int) param.args[0];
+                                    if (v > 4) param.args[0] = 4;
+                                    return;
+                                }
+                                if (appField == null) {
+                                    try {
+                                        java.lang.reflect.Field f = psr.getDeclaredField("mApp");
+                                        f.setAccessible(true);
+                                        appField = f;
+                                        nameField = f.getType().getField("processName");
+                                    } catch (Throwable t) {
+                                        XposedBridge.log("[procguard] field resolve failed: "
+                                                + t.getMessage());
+                                        return;
+                                    }
+                                }
+                                Object pr = appField.get(self);
+                                if (pr == null) return;
+                                String name = (String) nameField.get(pr);
+                                if ("top.mlyr.subscreencenter".equals(name)) {
+                                    cachedPsr = self;
+                                    XposedBridge.log(
+                                            "[procguard] cached ProcessStateRecord for " + name);
+                                    int v = (int) param.args[0];
+                                    if (v > 4) param.args[0] = 4;
+                                }
+                            } catch (Throwable ignored) {}
+                        }
+                    });
+            XposedBridge.log("[procguard] setCurProcState hook installed");
+
+            // ── setProcState hook (for BroadcastQueue classification) ─
+            XposedHelpers.findAndHookMethod(psr, "setSetProcState", int.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                            try {
+                                if (param.thisObject != cachedPsr) return;
+                                int v = (int) param.args[0];
+                                if (v > 4) param.args[0] = 4;
+                            } catch (Throwable ignored) {}
+                        }
+                    });
+            XposedBridge.log("[procguard] setSetProcState hook installed");
+        } catch (Throwable t) {
+            XposedBridge.log("[procguard] procState hooks FAILED: " + t.getClass().getSimpleName()
+                    + ": " + t.getMessage());
+        }
+
+        // ── adj hook ──────────────────────────────────────────────────
+        try {
+            Class<?> psr = XposedHelpers.findClass(
+                    "com.android.server.am.ProcessStateRecord", cl);
+            XposedHelpers.findAndHookMethod(psr, "setCurAdj", int.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                            try {
+                                if (param.thisObject != cachedPsr) return;
+                                int v = (int) param.args[0];
+                                if (v > 200) param.args[0] = 200;
+                            } catch (Throwable ignored) {}
+                        }
+                    });
+            XposedBridge.log("[procguard] setCurAdj hook installed");
+        } catch (Throwable t) {
+            XposedBridge.log("[procguard] setCurAdj FAILED: " + t.getClass().getSimpleName()
+                    + ": " + t.getMessage());
+        }
+    }
+
     private static void relayUserDoubleClick() {
         try {
             if (serviceCtx != null) {
                 android.content.Intent i = new android.content.Intent(
                         "top.mlyr.subscreen.EVENT_USER_DOUBLE_CLICK");
+                i.addFlags(android.content.Intent.FLAG_RECEIVER_FOREGROUND);
                 serviceCtx.sendBroadcast(i);
             }
         } catch (Throwable ignored) {}

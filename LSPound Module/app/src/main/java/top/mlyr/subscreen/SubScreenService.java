@@ -45,6 +45,8 @@ public class SubScreenService extends Service {
 
     /** Converts battery state into OverlayRequest events. */
     private final BroadcastReceiver batteryReceiver = new BroadcastReceiver() {
+        private boolean wasCharging;
+
         @Override
         public void onReceive(Context context, Intent intent) {
             if (!Intent.ACTION_BATTERY_CHANGED.equals(intent.getAction()) || presentation == null) return;
@@ -52,15 +54,15 @@ public class SubScreenService extends Service {
             boolean charging = (status == BatteryManager.BATTERY_STATUS_CHARGING
                     || status == BatteryManager.BATTERY_STATUS_FULL);
 
-            if (charging && stateMachine != null) {
-                // Always fire an OverlayRequest when charging is detected.
-                // The state machine decides what to do based on current state.
+            // Only fire on the plug-in transition, not on every level/voltage change.
+            if (charging && !wasCharging && stateMachine != null) {
                 int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
                 int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
                 int pct = (level >= 0 && scale > 0) ? (level * 100) / scale : 50;
                 stateMachine.transition(new RearDisplayStateMachine.Event.OverlayRequest(
                         new Charging(pct), 4000L));
             }
+            wasCharging = charging;
         }
     };
 

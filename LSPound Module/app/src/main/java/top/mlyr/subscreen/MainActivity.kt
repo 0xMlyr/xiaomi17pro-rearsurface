@@ -21,6 +21,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -123,16 +126,19 @@ fun MainScreen(
         }
     }
     val messenger = remember { Messenger(handler) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
 
-    LaunchedEffect(Unit) {
-        while (true) {
-            if (autoBrightness || !isDragging) {
-                val bi = Intent("top.mlyr.subscreen.GET_BRIGHTNESS")
-                bi.putExtra("replyTo", messenger)
-                bi.putExtra("requestId", requestIdCounter.incrementAndGet())
-                context.sendBroadcast(bi)
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                if (autoBrightness && !isDragging) {
+                    val bi = Intent("top.mlyr.subscreen.GET_BRIGHTNESS")
+                    bi.putExtra("replyTo", messenger)
+                    bi.putExtra("requestId", requestIdCounter.incrementAndGet())
+                    context.sendBroadcast(bi)
+                }
+                delay(2000)
             }
-            delay(2000)
         }
     }
 
