@@ -79,9 +79,18 @@ public class SubScreenService extends Service {
         }
         startForeground(NOTIFY_ID, buildNotification());
         initStateMachine();
+        sendKeeperBinder();
         registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED), RECEIVER_EXPORTED);
         registerReceiver(userDoubleClickReceiver,
                 new IntentFilter("top.mlyr.subscreen.EVENT_USER_DOUBLE_CLICK"), RECEIVER_EXPORTED);
+    }
+
+    private void sendKeeperBinder() {
+        Intent i = new Intent("top.mlyr.subscreen.REGISTER_KEEPER");
+        android.os.Bundle extras = new android.os.Bundle();
+        extras.putBinder("binder", new android.os.Binder());
+        i.putExtras(extras);
+        sendBroadcast(i);
     }
 
     private void initStateMachine() {

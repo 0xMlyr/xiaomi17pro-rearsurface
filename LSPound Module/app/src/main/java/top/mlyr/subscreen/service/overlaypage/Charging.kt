@@ -3,38 +3,20 @@ package top.mlyr.subscreen.service.overlaypage
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
 import android.view.Display
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
 import app.rive.runtime.kotlin.RiveAnimationView
+import app.rive.runtime.kotlin.controllers.RiveFileController
+import app.rive.runtime.kotlin.core.PlayableInstance
 import top.mlyr.subscreen.presentation.OverlayPage
 import top.mlyr.subscreencenter.R
-import java.io.File
-import java.io.FileWriter
 
 class Charging(private val batteryPct: Int) : OverlayPage("charging") {
 
-    companion object {
-        private const val TAG = "ChargingDiag"
-    }
-
     private val handler = Handler(Looper.getMainLooper())
-    private var pollRunnable: Runnable? = null
-    private var logged = false
-
-    private fun diag(context: Context, msg: String) {
-        Log.i(TAG, msg)
-        try {
-            val dir = context.getExternalFilesDir(null) ?: return
-            if (!dir.exists()) dir.mkdirs()
-            val f = File(dir, "charging_diag.log")
-            FileWriter(f, true).use { it.append(msg).append("\n") }
-        } catch (t: Throwable) {
-            Log.w(TAG, "file log failed: ${t.message}")
-        }
-    }
+    private var listenerRegistered = false
 
     override fun createView(context: Context, display: Display): View {
         val lp = FrameLayout.LayoutParams(570, 90).apply {
@@ -49,56 +31,53 @@ class Charging(private val batteryPct: Int) : OverlayPage("charging") {
 
         val batteryText = "$batteryPct%"
         var attempts = 0
-        val setText = object : Runnable {
+        val waitCtrl = object : Runnable {
             override fun run() {
-                val artboard = view.controller?.activeArtboard
-                if (artboard != null) {
-                    if (!logged) {
-                        logged = true
-                        diag(context, "=== artboard available ===")
-                        diag(context, "batteryPct=$batteryPct")
-                        diag(context, "artboard class: ${artboard.javaClass.name}")
-                        diag(context, "artboard toString: $artboard")
-                        try { diag(context, "artboard getName: ${artboard.name}") } catch (t: Throwable) {
-                            diag(context, "artboard getName THREW: ${t.javaClass.simpleName}: ${t.message}")
-                        }
-                        try {
-                            diag(context, "getTextRunValue('battery') = ${view.getTextRunValue("battery")}")
-                        } catch (t: Throwable) {
-                            diag(context, "getTextRunValue('battery') THREW: ${t.javaClass.simpleName}: ${t.message}")
-                        }
-                        try {
-                            diag(context, "getTextRunValue('status') = ${view.getTextRunValue("status")}")
-                        } catch (t: Throwable) {
-                            diag(context, "getTextRunValue('status') THREW: ${t.javaClass.simpleName}: ${t.message}")
-                        }
-                        try {
-                            view.setTextRunValue("battery", batteryText)
-                            view.setTextRunValue("status", "Charging")
-                            diag(context, "setTextRunValue OK, wrote battery=$batteryText status=Charging")
-                        } catch (t: Throwable) {
-                            diag(context, "setTextRunValue THREW: ${t.javaClass.simpleName}: ${t.message}")
-                        }
-                    } else {
-                        // Still attempt writes every poll tick for later re-entry robustness
-                        try {
-                            view.setTextRunValue("battery", batteryText)
-                            view.setTextRunValue("status", "Charging")
-                        } catch (_: Throwable) {}
-                    }
+                val ctrl = view.controller
+                if (ctrl != null) {
+                    registerListener(view, batteryText)
                 } else if (attempts++ < 100) {
                     handler.postDelayed(this, 50)
                 }
             }
         }
-        pollRunnable = setText
-        handler.post(setText)
+        handler.post(waitCtrl)
 
         return view
     }
 
-    override fun onDismiss(view: View) {
-        pollRunnable?.let { handler.removeCallbacks(it) }
-        pollRunnable = null
+    private fun registerListener(view: RiveAnimationView, batteryText: String) {
+        if (listenerRegistered) return
+        listenerRegistered = true
+        view.registerListener(object : RiveFileController.Listener {
+            private var textSet = false
+
+            override fun notifyPlay(playable: PlayableInstance) {
+                if (!textSet) {
+                    textSet = true
+                    setText(view, batteryText)
+                }
+            }
+            override fun notifyAdvance(elapsed: Float) {
+                if (!textSet) {
+                    textSet = true
+                    setText(view, batteryText)
+                }
+            }
+
+            override fun notifyPause(playable: PlayableInstance) {}
+            override fun notifyStop(playable: PlayableInstance) {}
+            override fun notifyLoop(playable: PlayableInstance) {}
+            override fun notifyStateChanged(inputName: String, value: String) {}
+        })
     }
+
+    private fun setText(view: RiveAnimationView, batteryText: String) {
+        try {
+            view.setTextRunValue("battery", batteryText)
+            view.setTextRunValue("status", "充电中")
+        } catch (_: Throwable) {}
+    }
+
+    override fun onDismiss(view: View) {}
 }

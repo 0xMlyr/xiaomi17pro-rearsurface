@@ -381,8 +381,7 @@ public class SubscreenHook implements IXposedHookLoadPackage {
             filter.addAction("top.mlyr.subscreen.BRIGHTNESS");
             filter.addAction("top.mlyr.subscreen.AUTO_BRIGHTNESS");
             filter.addAction("top.mlyr.subscreen.GET_BRIGHTNESS");
-            // REGISTER_KEEPER disabled — death callback loop risk
-            // filter.addAction("top.mlyr.subscreen.REGISTER_KEEPER");
+            filter.addAction("top.mlyr.subscreen.REGISTER_KEEPER");
 
             ctx.registerReceiver(new android.content.BroadcastReceiver() {
                 @Override
@@ -460,11 +459,14 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                         }
                         return;
                     }
-                    // REGISTER_KEEPER disabled — death callback loop risk
-                    // if ("top.mlyr.subscreen.REGISTER_KEEPER".equals(action)) { ... }
+                    if ("top.mlyr.subscreen.REGISTER_KEEPER".equals(action)) {
+                        android.os.Bundle extras = intent.getExtras();
+                        android.os.IBinder binder = extras != null ? extras.getBinder("binder") : null;
+                        linkKeeper(c, binder);
+                    }
                 }
             }, filter, android.content.Context.RECEIVER_EXPORTED);
-            Log.i(TAG, "registerCommandReceiver: SUCCESS — 6 actions registered");
+            Log.i(TAG, "registerCommandReceiver: SUCCESS — 7 actions registered");
         } catch (Throwable t) {
             Log.e(TAG, "registerCommandReceiver FAILED: " + t.getClass().getSimpleName()
                     + " " + t.getMessage());
