@@ -276,6 +276,30 @@ fun MainScreen(
 
             Spacer(Modifier.height(8.dp))
 
+            var keeperEnabled by remember {
+                mutableStateOf(prefs.getBoolean("keeper_enabled", false))
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("进程保护", style = MaterialTheme.typography.bodySmall)
+                Switch(
+                    checked = keeperEnabled,
+                    onCheckedChange = {
+                        keeperEnabled = it
+                        prefs.edit().putBoolean("keeper_enabled", it).apply()
+                        val i = Intent(context, SubScreenService::class.java)
+                        i.putExtra("keeper", it)
+                        context.startService(i)
+                    }
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)

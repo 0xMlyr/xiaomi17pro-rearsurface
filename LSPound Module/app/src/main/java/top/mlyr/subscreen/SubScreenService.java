@@ -27,6 +27,8 @@ public class SubScreenService extends Service {
 
     private static final String CHANNEL_ID = "subdashboard";
     private static final int NOTIFY_ID = 1;
+    private static final String PREFS_NAME = "subdashboard";
+    private static final String KEY_KEEPER_ENABLED = "keeper_enabled";
     private static HostPresentation presentation;
     private static SubScreenService instance;
 
@@ -81,7 +83,11 @@ public class SubScreenService extends Service {
         }
         startForeground(NOTIFY_ID, buildNotification());
         initStateMachine();
-        sendKeeperBinder();
+        if (getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getBoolean(KEY_KEEPER_ENABLED, false)) {
+            sendKeeperBinder();
+        } else {
+            sendKeeperUnregister();
+        }
         registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED), RECEIVER_EXPORTED);
         registerReceiver(userDoubleClickReceiver,
                 new IntentFilter("top.mlyr.subscreen.EVENT_USER_DOUBLE_CLICK"), RECEIVER_EXPORTED);
@@ -89,9 +95,16 @@ public class SubScreenService extends Service {
 
     private void sendKeeperBinder() {
         Intent i = new Intent("top.mlyr.subscreen.REGISTER_KEEPER");
+        i.putExtra("enable", true);
         android.os.Bundle extras = new android.os.Bundle();
         extras.putBinder("binder", new android.os.Binder());
         i.putExtras(extras);
+        sendBroadcast(i);
+    }
+
+    private void sendKeeperUnregister() {
+        Intent i = new Intent("top.mlyr.subscreen.REGISTER_KEEPER");
+        i.putExtra("enable", false);
         sendBroadcast(i);
     }
 
@@ -113,9 +126,21 @@ public class SubScreenService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && intent.hasExtra("keepAwake")) {
-            boolean on = intent.getBooleanExtra("keepAwake", true);
-            if (presentation != null) presentation.setKeepAwake(on);
+        if (intent != null) {
+            if (intent.hasExtra("keepAwake")) {
+                boolean on = intent.getBooleanExtra("keepAwake", true);
+                if (presentation != null) presentation.setKeepAwake(on);
+            }
+            if (intent.hasExtra("keeper")) {
+                boolean on = intent.getBooleanExtra("keeper", false);
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                        .edit().putBoolean(KEY_KEEPER_ENABLED, on).apply();
+                if (on) {
+                    sendKeeperBinder();
+                } else {
+                    sendKeeperUnregister();
+                }
+            }
         }
         return START_STICKY;
     }
