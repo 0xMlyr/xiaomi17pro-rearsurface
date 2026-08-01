@@ -592,9 +592,16 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                         return;
                     }
                     if ("top.mlyr.subscreen.REGISTER_KEEPER".equals(action)) {
-                        android.os.Bundle extras = intent.getExtras();
-                        android.os.IBinder binder = extras != null ? extras.getBinder("binder") : null;
-                        linkKeeper(c, binder);
+                        boolean enable = intent.getBooleanExtra("enable", false);
+                        if (enable) {
+                            android.os.Bundle extras = intent.getExtras();
+                            android.os.IBinder binder = extras != null ? extras.getBinder("binder") : null;
+                            linkKeeper(c, binder);
+                        } else {
+                            unlinkKeeper();
+                            Log.i(TAG, "KEEPER: unlinked (protection disabled)");
+                        }
+                        return;
                     }
                 }
             }, filter, android.content.Context.RECEIVER_EXPORTED);
