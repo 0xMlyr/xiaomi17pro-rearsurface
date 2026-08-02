@@ -152,6 +152,7 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                         lpparam.classLoader);
 
                 // Intercept system-initiated SLEEP (double-tap on sub-screen → goToSleep).
+                // Block for ALL active states; the state machine decides the next move.
                 XposedHelpers.findAndHookMethod(binderSvc, "goToSleepWithDisplayId",
                         int.class, long.class, int.class, int.class,
                         new XC_MethodHook() {
@@ -161,22 +162,16 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                                 int displayId = (int) param.args[0];
                                 int reason = (int) param.args[2];
                                 if (displayId == 1 && reason == 6) {
-                                    if ("OVERLAY_ONLY".equals(cachedState)) {
+                                    if (!"OFF".equals(cachedState)) {
                                         param.setResult(null);
-                                        relayUserDoubleClick();
                                     }
-                                    // SERVICE_ONLY / OVERLAY_ON_SERVICE: let system sleep
-                                    // through, then relay so the state machine cleans up.
-                                    if (!"OVERLAY_ONLY".equals(cachedState)) {
-                                        relayUserDoubleClick();
-                                    }
+                                    relayUserDoubleClick();
                                 }
                             }
                         });
                 Log.i(TAG, "Hook installed: goToSleepWithDisplayId (UserDoubleClick relay)");
 
                 // Intercept system-initiated WAKE (double-tap when screen is OFF).
-                // DisplayId is the 5th parameter (index 4).
                 XposedHelpers.findAndHookMethod(binderSvc, "wakeUpWithDisplayId",
                         long.class, int.class, String.class, String.class, int.class,
                         new XC_MethodHook() {
@@ -187,15 +182,35 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                                 int reason = (int) param.args[1];
                                 if (displayId == 1 && reason == 6) {
                                     if ("OFF".equals(cachedState)) {
-                                        // Let the system wake; relay so the state machine
-                                        // transitions OFF→SERVICE_ONLY.
                                         relayUserDoubleClick();
                                     }
-                                    // Non-OFF: screen already ON, let through.
                                 }
                             }
                         });
                 Log.i(TAG, "Hook installed: wakeUpWithDisplayId (UserDoubleClick relay)");
+
+                // Detect power-button sleep: write flag so handleDisplayOff
+                // can distinguish deliberate key-press from timeout.
+                XposedHelpers.findAndHookMethod(binderSvc, "goToSleep",
+                        long.class, int.class, int.class,
+                        new XC_MethodHook() {
+                            @Override
+                            protected void afterHookedMethod(MethodHookParam param) {
+                                int reason = (int) param.args[1];
+                                if (reason == 4) {
+                                    try {
+                                        Class<?> at = Class.forName("android.app.ActivityThread");
+                                        Object atObj = at.getMethod("currentActivityThread").invoke(null);
+                                        android.content.Context sc = (android.content.Context)
+                                                at.getMethod("getSystemContext").invoke(atObj);
+                                        android.provider.Settings.Secure.putInt(
+                                                sc.getContentResolver(),
+                                                "subscreen_power_sleep", 1);
+                                    } catch (Throwable ignored) {}
+                                }
+                            }
+                        });
+                Log.i(TAG, "Hook installed: goToSleep (power-button detection)");
             } catch (Throwable t) {
                 Log.w(TAG, "Hook SKIP BinderService double-click relay: " + t.getMessage());
             }

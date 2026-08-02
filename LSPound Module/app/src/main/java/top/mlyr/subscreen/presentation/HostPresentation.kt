@@ -3,13 +3,16 @@ package top.mlyr.subscreen.presentation
 import android.app.Presentation
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.hardware.display.DisplayManager
 import android.os.Bundle
 import android.view.Display
+import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.TextView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -36,9 +39,12 @@ class HostPresentation(private val ctx: Context, private val rearDisplay: Displa
     var isScreenOn = false
         private set
 
+    var isUserPresent = false
+
     var onDisplayOffCallback: Runnable? = null
 
     private lateinit var dm: DisplayManager
+    private lateinit var gestureLayer: FrameLayout
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -62,6 +68,13 @@ class HostPresentation(private val ctx: Context, private val rearDisplay: Displa
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         servicePageManager = ServicePageManager(appLayer)
 
+        gestureLayer = FrameLayout(ctx).apply {
+            visibility = View.GONE
+            setBackgroundColor(Color.BLACK)
+        }
+        root.addView(gestureLayer, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+
         val overlayLayer = FrameLayout(ctx)
         overlayLayer.visibility = View.GONE
         root.addView(overlayLayer, FrameLayout.LayoutParams(
@@ -80,10 +93,6 @@ class HostPresentation(private val ctx: Context, private val rearDisplay: Displa
         dm.registerDisplayListener(displayListener, null)
     }
 
-    /**
-     * Show the presentation window and set initial lifecycle.
-     * This does NOT create a ServicePage — the state machine controls that.
-     */
     fun setup() {
         show()
         lifecycleRegistry.currentState = Lifecycle.State.STARTED
@@ -112,6 +121,26 @@ class HostPresentation(private val ctx: Context, private val rearDisplay: Displa
     fun dismissOverlayPage(id: String) {
         if (!this::overlayPageManager.isInitialized) return
         overlayPageManager.dismiss(id)
+    }
+
+    fun showGestureLayer() {
+        if (gestureLayer.childCount == 0) {
+            val tv = TextView(ctx).apply {
+                text = "GESTURE"
+                setTextColor(Color.WHITE)
+                textSize = 24f
+                gravity = Gravity.CENTER
+                setTypeface(null, Typeface.BOLD)
+            }
+            gestureLayer.addView(tv, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        }
+        gestureLayer.visibility = View.VISIBLE
+    }
+
+    fun dismissGestureLayer() {
+        gestureLayer.removeAllViews()
+        gestureLayer.visibility = View.GONE
     }
 
     fun setKeepAwake(on: Boolean) {

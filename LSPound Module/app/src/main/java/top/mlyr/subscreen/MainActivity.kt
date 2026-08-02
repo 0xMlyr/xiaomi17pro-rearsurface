@@ -300,6 +300,37 @@ fun MainScreen(
 
             Spacer(Modifier.height(8.dp))
 
+            var gestureEnabled by remember {
+                mutableStateOf(prefs.getBoolean("gesture_enabled", false))
+            }
+
+            // Sync initial value with state machine on app start.
+            LaunchedEffect(Unit) {
+                val i = Intent(context, SubScreenService::class.java)
+                i.putExtra("gesture", gestureEnabled)
+                context.startService(i)
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("背屏手势", style = MaterialTheme.typography.bodySmall)
+                Switch(
+                    checked = gestureEnabled,
+                    onCheckedChange = {
+                        gestureEnabled = it
+                        prefs.edit().putBoolean("gesture_enabled", it).apply()
+                        val i = Intent(context, SubScreenService::class.java)
+                        i.putExtra("gesture", it)
+                        context.startService(i)
+                    }
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)

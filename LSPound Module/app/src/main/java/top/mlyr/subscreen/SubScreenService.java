@@ -1,5 +1,6 @@
 package top.mlyr.subscreen;
 
+import android.app.KeyguardManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -33,6 +34,7 @@ public class SubScreenService extends Service {
     private static SubScreenService instance;
 
     private RearDisplayStateMachine stateMachine;
+    private KeyguardManager keyguardManager;
 
     /** Relays UserDoubleClick events intercepted from system_server. */
     private final BroadcastReceiver userDoubleClickReceiver = new BroadcastReceiver() {
@@ -56,7 +58,6 @@ public class SubScreenService extends Service {
             boolean charging = (status == BatteryManager.BATTERY_STATUS_CHARGING
                     || status == BatteryManager.BATTERY_STATUS_FULL);
 
-            // Only fire on the plug-in transition, not on every level/voltage change.
             if (charging && !wasCharging && stateMachine != null) {
                 int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
                 int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
@@ -65,6 +66,31 @@ public class SubScreenService extends Service {
                         new Charging(pct), 4000L));
             }
             wasCharging = charging;
+        }
+    };
+
+    /** Detects user unlocking the device. */
+    private final BroadcastReceiver userPresentReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (presentation != null) presentation.setUserPresent(true);
+            if (stateMachine != null) {
+                stateMachine.transition(RearDisplayStateMachine.Event.UserPresent.INSTANCE);
+            }
+        }
+    };
+
+    /** When screen turns off, check if keyguard locked → UserAway. */
+    private final BroadcastReceiver screenOffReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                if (keyguardManager != null && keyguardManager.isKeyguardLocked()
+                        && presentation != null && stateMachine != null) {
+                    presentation.setUserPresent(false);
+                    stateMachine.transition(RearDisplayStateMachine.Event.UserAway.INSTANCE);
+                }
+            }, 1000);
         }
     };
 
@@ -82,6 +108,7 @@ public class SubScreenService extends Service {
             getSystemService(NotificationManager.class).createNotificationChannel(ch);
         }
         startForeground(NOTIFY_ID, buildNotification());
+        keyguardManager = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
         initStateMachine();
         if (getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getBoolean(KEY_KEEPER_ENABLED, false)) {
             sendKeeperBinder();
@@ -91,6 +118,10 @@ public class SubScreenService extends Service {
         registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED), RECEIVER_EXPORTED);
         registerReceiver(userDoubleClickReceiver,
                 new IntentFilter("top.mlyr.subscreen.EVENT_USER_DOUBLE_CLICK"), RECEIVER_EXPORTED);
+        registerReceiver(userPresentReceiver,
+                new IntentFilter(Intent.ACTION_USER_PRESENT), RECEIVER_EXPORTED);
+        registerReceiver(screenOffReceiver,
+                new IntentFilter(Intent.ACTION_SCREEN_OFF), RECEIVER_EXPORTED);
     }
 
     private void sendKeeperBinder() {
@@ -118,10 +149,18 @@ public class SubScreenService extends Service {
         if (rear == null) return;
 
         presentation = new HostPresentation(this, rear);
+        // Set initial isUserPresent from current keyguard state.
+        if (keyguardManager != null) {
+            presentation.setUserPresent(!keyguardManager.isKeyguardLocked());
+        }
         presentation.setup();
         stateMachine = new RearDisplayStateMachine(this, presentation,
                 d -> new top.mlyr.subscreen.service.servicepage.DesktopPage());
         presentation.setOnDisplayOffCallback(stateMachine::handleDisplayOff);
+        // If already unlocked at startup, fire UserPresent.
+        if (keyguardManager != null && !keyguardManager.isKeyguardLocked()) {
+            stateMachine.transition(RearDisplayStateMachine.Event.UserPresent.INSTANCE);
+        }
     }
 
     @Override
@@ -141,6 +180,10 @@ public class SubScreenService extends Service {
                     sendKeeperUnregister();
                 }
             }
+            if (intent.hasExtra("gesture")) {
+                boolean on = intent.getBooleanExtra("gesture", false);
+                if (stateMachine != null) stateMachine.setGestureEnabled(on);
+            }
         }
         return START_STICKY;
     }
@@ -155,6 +198,8 @@ public class SubScreenService extends Service {
         instance = null;
         try { unregisterReceiver(batteryReceiver); } catch (Throwable ignored) {}
         try { unregisterReceiver(userDoubleClickReceiver); } catch (Throwable ignored) {}
+        try { unregisterReceiver(userPresentReceiver); } catch (Throwable ignored) {}
+        try { unregisterReceiver(screenOffReceiver); } catch (Throwable ignored) {}
         if (presentation != null) {
             presentation.dismiss();
             presentation = null;

@@ -4,14 +4,15 @@ import android.content.Context
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.util.Log
 import android.view.Display
 
 /**
- * Single-authority state machine for the rear display. No other object may
- * modify display power state, create or destroy pages, or change lifecycle.
+ * Single-authority state machine for the rear display.
  *
- * Four logical states: OFF | OVERLAY_ONLY | SERVICE_ONLY | OVERLAY_ON_SERVICE
+ * Six states driven by Keyguard unlock state (not Display.state):
+ *   OFF | OVERLAY_ONLY | SERVICE_ONLY | OVERLAY_ON_SERVICE | GESTURE_MODE | OVERLAY_ON_GESTURE
  */
 class RearDisplayStateMachine(
     private val ctx: Context,
@@ -20,6 +21,7 @@ class RearDisplayStateMachine(
 ) {
     companion object {
         private const val TAG = "RDSM"
+        private const val KEY_POWER_SLEEP = "subscreen_power_sleep"
     }
 
     sealed class Event {
@@ -30,18 +32,63 @@ class RearDisplayStateMachine(
         ) : Event()
         data object OverlayFinished : Event()
         data object ServiceTimeout : Event()
+        data object UserPresent : Event()
+        data object UserAway : Event()
     }
 
     enum class State {
         OFF,
         OVERLAY_ONLY,
         SERVICE_ONLY,
-        OVERLAY_ON_SERVICE
+        OVERLAY_ON_SERVICE,
+        GESTURE_MODE,
+        OVERLAY_ON_GESTURE
     }
 
     var currentState: State = State.OFF
         private set
 
+    private val isUserPresent: Boolean get() = host.isUserPresent
+    private val effectiveUserPresent: Boolean get() = gestureEnabled && isUserPresent
+    var gestureEnabled = false
+        private set
+
+    fun setGestureEnabled(on: Boolean) {
+        if (on == gestureEnabled) return
+        gestureEnabled = on
+        val old = currentState
+
+        if (on) {
+            when (currentState) {
+                State.OFF -> if (isUserPresent) {
+                    screenOn(); showGestureLayer()
+                    currentState = State.GESTURE_MODE
+                }
+                State.OVERLAY_ONLY -> if (isUserPresent) {
+                    showGestureLayer()
+                    currentState = State.OVERLAY_ON_GESTURE
+                }
+                else -> {}
+            }
+        } else {
+            when (currentState) {
+                State.GESTURE_MODE -> {
+                    dismissGestureLayer(); screenOff()
+                    currentState = State.OFF
+                }
+                State.OVERLAY_ON_GESTURE -> {
+                    dismissGestureLayer()
+                    currentState = State.OVERLAY_ONLY
+                }
+                else -> {}
+            }
+        }
+
+        if (currentState != old) {
+            applyKeepAwake(currentState, old)
+            notifyState(currentState)
+        }
+    }
     private val handler = Handler(Looper.getMainLooper())
     private var overlayTimeout: Runnable? = null
     private var serviceTimeout: Runnable? = null
@@ -49,10 +96,23 @@ class RearDisplayStateMachine(
     private var pendingScreenOff = false
     private var skipSleep = false
 
+    private val gestureStates = setOf(State.GESTURE_MODE, State.OVERLAY_ON_GESTURE)
+
+    private fun applyKeepAwake(newState: State, oldState: State) {
+        val wasGesture = oldState in gestureStates
+        val isGesture = newState in gestureStates
+        if (isGesture && !wasGesture) {
+            host.setKeepAwake(true)
+        } else if (!isGesture && wasGesture) {
+            host.setKeepAwake(false)
+        }
+    }
+
+    // ── Transition ─────────────────────────────────────────────────
+
     fun transition(event: Event) {
         val old = currentState
         val display = host.getRearDisplay()
-        val screenOn = host.isScreenOn
 
         Log.d(TAG, "event=$event from $old")
 
@@ -63,26 +123,52 @@ class RearDisplayStateMachine(
                     showService(homePageSupplier(display))
                     currentState = State.SERVICE_ONLY
                 }
-
                 is Event.OverlayRequest -> {
                     screenOn()
-                    showOverlay(event.page, event.durationMs)
-                    currentState = State.OVERLAY_ONLY
+                    if (effectiveUserPresent) {
+                        showGestureLayer()
+                        showOverlay(event.page, event.durationMs)
+                        currentState = State.OVERLAY_ON_GESTURE
+                    } else {
+                        showOverlay(event.page, event.durationMs)
+                        currentState = State.OVERLAY_ONLY
+                    }
                 }
-
+                is Event.UserPresent -> {
+                    if (gestureEnabled) {
+                        screenOn()
+                        showGestureLayer()
+                        currentState = State.GESTURE_MODE
+                    }
+                }
                 else -> {}
             }
 
             State.OVERLAY_ONLY -> when (event) {
                 is Event.OverlayFinished -> {
                     dismissOverlay()
-                    screenOff()
-                    currentState = State.OFF
+                    if (effectiveUserPresent) {
+                        showGestureLayer()
+                        currentState = State.GESTURE_MODE
+                    } else {
+                        screenOff()
+                        currentState = State.OFF
+                    }
                 }
-
                 is Event.UserDoubleClick -> {
                     showService(homePageSupplier(display))
                     currentState = State.OVERLAY_ON_SERVICE
+                }
+                is Event.UserPresent -> {
+                    if (gestureEnabled) {
+                        showGestureLayer()
+                        currentState = State.OVERLAY_ON_GESTURE
+                    }
+                }
+                is Event.UserAway -> {
+                    dismissOverlay()
+                    screenOff()
+                    currentState = State.OFF
                 }
                 else -> {}
             }
@@ -94,9 +180,15 @@ class RearDisplayStateMachine(
                 }
                 is Event.UserDoubleClick, is Event.ServiceTimeout -> {
                     dismissService()
-                    screenOff()
-                    currentState = State.OFF
+                    if (effectiveUserPresent) {
+                        showGestureLayer()
+                        currentState = State.GESTURE_MODE
+                    } else {
+                        screenOff()
+                        currentState = State.OFF
+                    }
                 }
+                is Event.UserPresent, is Event.UserAway -> {}
                 else -> {}
             }
 
@@ -108,6 +200,48 @@ class RearDisplayStateMachine(
                 is Event.UserDoubleClick, is Event.ServiceTimeout -> {
                     dismissOverlay()
                     dismissService()
+                    if (effectiveUserPresent) {
+                        showGestureLayer()
+                        currentState = State.GESTURE_MODE
+                    } else {
+                        screenOff()
+                        currentState = State.OFF
+                    }
+                }
+                else -> {}
+            }
+
+            State.GESTURE_MODE -> when (event) {
+                is Event.UserDoubleClick -> {
+                    dismissGestureLayer()
+                    showService(homePageSupplier(display))
+                    currentState = State.SERVICE_ONLY
+                }
+                is Event.OverlayRequest -> {
+                    showOverlay(event.page, event.durationMs)
+                    currentState = State.OVERLAY_ON_GESTURE
+                }
+                is Event.UserAway -> {
+                    dismissGestureLayer()
+                    screenOff()
+                    currentState = State.OFF
+                }
+                else -> {}
+            }
+
+            State.OVERLAY_ON_GESTURE -> when (event) {
+                is Event.OverlayFinished -> {
+                    dismissOverlay()
+                    currentState = State.GESTURE_MODE
+                }
+                is Event.UserDoubleClick -> {
+                    dismissGestureLayer()
+                    showService(homePageSupplier(display))
+                    currentState = State.OVERLAY_ON_SERVICE
+                }
+                is Event.UserAway -> {
+                    dismissOverlay()
+                    dismissGestureLayer()
                     screenOff()
                     currentState = State.OFF
                 }
@@ -117,9 +251,82 @@ class RearDisplayStateMachine(
 
         Log.d(TAG, " → $currentState")
         if (currentState != old) {
+            applyKeepAwake(currentState, old)
             notifyState(currentState)
         }
     }
+
+    // ── System-initiated display-off ──────────────────────────────
+
+    fun handleDisplayOff() {
+        if (pendingScreenOff) {
+            pendingScreenOff = false
+            return
+        }
+
+        val oldState = currentState
+        val powerSleep = readPowerSleepFlag()
+        val forceOff = powerSleep || !effectiveUserPresent
+
+        Log.d(TAG, "handleDisplayOff from $currentState powerSleep=$powerSleep forceOff=$forceOff")
+
+        if (forceOff) {
+            skipSleep = true
+            when (currentState) {
+                State.GESTURE_MODE -> dismissGestureLayer()
+                State.OVERLAY_ON_GESTURE -> { dismissOverlay(); dismissGestureLayer() }
+                State.OVERLAY_ONLY -> dismissOverlay()
+                State.SERVICE_ONLY, State.OVERLAY_ON_SERVICE -> {
+                    dismissOverlay(); dismissService()
+                }
+                State.OFF -> {}
+            }
+            currentState = State.OFF
+            applyKeepAwake(currentState, oldState)
+            notifyState(currentState)
+            skipSleep = false
+            return
+        }
+
+        // Timeout with user still present — wake and stay / enter gesture.
+        skipSleep = true; screenOn()
+        when (currentState) {
+            State.GESTURE_MODE -> {}
+            State.OVERLAY_ON_GESTURE -> {}
+            State.OVERLAY_ONLY -> {
+                showGestureLayer()
+                currentState = State.OVERLAY_ON_GESTURE
+            }
+            State.SERVICE_ONLY -> {
+                dismissService(); showGestureLayer()
+                currentState = State.GESTURE_MODE
+            }
+            State.OVERLAY_ON_SERVICE -> {
+                dismissOverlay(); dismissService(); showGestureLayer()
+                currentState = State.GESTURE_MODE
+            }
+            State.OFF -> {}
+        }
+        if (currentState != oldState) {
+            applyKeepAwake(currentState, oldState)
+            notifyState(currentState)
+        }
+        skipSleep = false
+    }
+
+    // ── Power-sleep flag ───────────────────────────────────────────
+
+    private fun readPowerSleepFlag(): Boolean {
+        return try {
+            val v = Settings.Secure.getInt(ctx.contentResolver, KEY_POWER_SLEEP, 0)
+            if (v != 0) {
+                Settings.Secure.putInt(ctx.contentResolver, KEY_POWER_SLEEP, 0)
+                true
+            } else false
+        } catch (_: Throwable) { false }
+    }
+
+    // ── Notify Hook ────────────────────────────────────────────────
 
     private fun notifyState(state: State) {
         try {
@@ -129,7 +336,7 @@ class RearDisplayStateMachine(
         } catch (_: Throwable) {}
     }
 
-    // ── Actions ────────────────────────────────────────────────
+    // ── Actions ────────────────────────────────────────────────────
 
     private fun screenOn() {
         ctx.sendBroadcast(Intent("top.mlyr.subscreen.WAKE"))
@@ -141,29 +348,19 @@ class RearDisplayStateMachine(
         ctx.sendBroadcast(Intent("top.mlyr.subscreen.SLEEP"))
     }
 
-    fun handleDisplayOff() {
-        if (pendingScreenOff) {
-            pendingScreenOff = false
-            return
-        }
-        cancelOverlayTimeout()
-        skipSleep = true
-        when (currentState) {
-            State.OVERLAY_ONLY -> transition(Event.OverlayFinished)
-            State.SERVICE_ONLY -> transition(Event.ServiceTimeout)
-            State.OVERLAY_ON_SERVICE -> transition(Event.ServiceTimeout)
-            State.OFF -> {}
-        }
-        skipSleep = false
+    private fun showGestureLayer() {
+        host.showGestureLayer()
+    }
+
+    private fun dismissGestureLayer() {
+        host.dismissGestureLayer()
     }
 
     private fun showService(page: ServicePage) {
         host.createAndShowServicePage(page)
-        startServiceTimeout()
     }
 
     private fun dismissService() {
-        cancelServiceTimeout()
         host.removeServicePage()
     }
 
@@ -185,17 +382,13 @@ class RearDisplayStateMachine(
         pendingOverlay = null
     }
 
-    private fun startServiceTimeout() {
-        // Placeholder: auto-sleep after inactivity (not yet implemented)
+    private fun cancelOverlayTimeout() {
+        overlayTimeout?.let { handler.removeCallbacks(it) }
+        overlayTimeout = null
     }
 
     private fun cancelServiceTimeout() {
         serviceTimeout?.let { handler.removeCallbacks(it) }
         serviceTimeout = null
-    }
-
-    private fun cancelOverlayTimeout() {
-        overlayTimeout?.let { handler.removeCallbacks(it) }
-        overlayTimeout = null
     }
 }
