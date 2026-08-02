@@ -50,6 +50,7 @@ public class SubScreenService extends Service {
     /** Converts battery state into OverlayRequest events. */
     private final BroadcastReceiver batteryReceiver = new BroadcastReceiver() {
         private boolean wasCharging;
+        private boolean initialized;
 
         @Override
         public void onReceive(Context context, Intent intent) {
@@ -57,6 +58,14 @@ public class SubScreenService extends Service {
             int status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN);
             boolean charging = (status == BatteryManager.BATTERY_STATUS_CHARGING
                     || status == BatteryManager.BATTERY_STATUS_FULL);
+
+            // First broadcast: only record current state, never fire the animation.
+            // The charging overlay should appear only on a live plug-in transition.
+            if (!initialized) {
+                initialized = true;
+                wasCharging = charging;
+                return;
+            }
 
             if (charging && !wasCharging && stateMachine != null) {
                 int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
@@ -110,6 +119,14 @@ public class SubScreenService extends Service {
         startForeground(NOTIFY_ID, buildNotification());
         keyguardManager = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
         initStateMachine();
+        // Startup launch animation (also fires on keeper pull-up).
+        // 2s delay: let Rive + Presentation fully initialize to avoid a stuck frame.
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            if (stateMachine != null) {
+                stateMachine.transition(new RearDisplayStateMachine.Event.OverlayRequest(
+                        new top.mlyr.subscreen.service.overlaypage.Launch(), 3000L));
+            }
+        }, 2000);
         if (getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getBoolean(KEY_KEEPER_ENABLED, false)) {
             sendKeeperBinder();
         } else {
