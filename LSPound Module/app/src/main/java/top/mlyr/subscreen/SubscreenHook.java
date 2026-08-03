@@ -19,6 +19,8 @@ public class SubscreenHook implements IXposedHookLoadPackage {
     private static volatile Object cachedPsr; // ProcessStateRecord ref for procState guard
     private static volatile java.lang.reflect.Field appField;
     private static volatile java.lang.reflect.Field nameField;
+    private static final String TARGET_PKG = "top.mlyr.subscreencenter";
+    private static volatile int greezeTargetUid = -1;
 
     static {
         XposedBridge.log("SubscreenHook loaded successfully");
@@ -283,6 +285,7 @@ public class SubscreenHook implements IXposedHookLoadPackage {
             // Hooks are scoped to our package only; non-matching calls cost a
             // reference comparison (no reflection, no allocation).
             installProcessStateGuard(lpparam.classLoader);
+            installGreezeExemptHooks(lpparam.classLoader);
 
             Log.i(TAG, "handleLoadPackage: ALL HOOKS DONE. cachedPms="
                     + (cachedPms != null ? "SET" : "NULL")
@@ -387,6 +390,93 @@ public class SubscreenHook implements IXposedHookLoadPackage {
         } catch (Throwable t) {
             XposedBridge.log("[procguard] setCurAdj FAILED: " + t.getClass().getSimpleName()
                     + ": " + t.getMessage());
+        }
+    }
+
+    /**
+     * Lazy-resolve the target app's uid (may change on reinstall).
+     * Returns -1 until resolvable; failures are not cached so we retry.
+     */
+    private static int greezeUid() {
+        int u = greezeTargetUid;
+        if (u >= 0) return u;
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Object atObj = at.getMethod("currentActivityThread").invoke(null);
+            android.content.Context sc = (android.content.Context)
+                    at.getMethod("getSystemContext").invoke(atObj);
+            u = sc.getPackageManager().getApplicationInfo(TARGET_PKG, 0).uid;
+            greezeTargetUid = u;
+            XposedBridge.log("[greeze] target uid resolved: " + u);
+        } catch (Throwable t) {
+            XposedBridge.log("[greeze] uid resolve FAILED: " + t.getMessage());
+        }
+        return greezeTargetUid;
+    }
+
+    /**
+     * Greeze exemption: root cause of the "rear double-tap stops responding
+     * ~10s after the main screen sleeps" bug. MIUI GreezeManager freezes our
+     * process when the main screen is off, which (a) cgroup-freezes us so
+     * input to the Presentation window is never acked (input ANR) and
+     * (b) makes BroadcastQueue cache every broadcast destined for us
+     * ("Greezer Denial: need cached broadcast"), so the double-tap relay
+     * never reaches the state machine.
+     *
+     * Fix by (1) making the power-mode freeze policy never freeze our uid
+     * and (2) making the broadcast restriction gate never restrict us.
+     */
+    private static void installGreezeExemptHooks(ClassLoader cl) {
+        // Hook 1: PolicyMaker.isAllowFreeze(int) — the sole decision point
+        // for the power-mode freeze (ActionExecute → frozen → freezeUids).
+        // Return CANNOT_FREEZE (0) so we never enter the cgroup freezer on
+        // screen-off.
+        try {
+            Class<?> policyMaker = XposedHelpers.findClass(
+                    "com.miui.server.greeze.power.PolicyMaker", cl);
+            XposedHelpers.findAndHookMethod(policyMaker, "isAllowFreeze",
+                    int.class, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                            if (param.args.length >= 1) {
+                                int uid = (int) param.args[0];
+                                if (uid == greezeUid()) {
+                                    param.setResult(0); // CANNOT_FREEZE
+                                }
+                            }
+                        }
+                    });
+            XposedBridge.log("[greeze] hook installed: PolicyMaker.isAllowFreeze");
+        } catch (Throwable t) {
+            XposedBridge.log("[greeze] PolicyMaker.isAllowFreeze hook FAILED: "
+                    + t.getClass().getSimpleName() + " " + t.getMessage());
+        }
+
+        // Hook 2: GreezeManagerService.isRestrictReceiver(...) — the gate
+        // behind BroadcastQueueModernStubImpl.checkReceiverIfRestricted.
+        // Force "not restricted" for broadcasts destined to our uid, so even
+        // if some other freeze source (Immobulus / LaunchMode / CpuLimit)
+        // freezes us, the double-tap relay is never cached/dropped.
+        try {
+            Class<?> gms = XposedHelpers.findClass(
+                    "com.miui.server.greeze.GreezeManagerService", cl);
+            XposedHelpers.findAndHookMethod(gms, "isRestrictReceiver",
+                    android.content.Intent.class, int.class, String.class,
+                    int.class, String.class, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                            if (param.args.length >= 4) {
+                                int calleeUid = (int) param.args[3];
+                                if (calleeUid == greezeUid()) {
+                                    param.setResult(false);
+                                }
+                            }
+                        }
+                    });
+            XposedBridge.log("[greeze] hook installed: GreezeManagerService.isRestrictReceiver");
+        } catch (Throwable t) {
+            XposedBridge.log("[greeze] isRestrictReceiver hook FAILED: "
+                    + t.getClass().getSimpleName() + " " + t.getMessage());
         }
     }
 
