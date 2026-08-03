@@ -156,6 +156,13 @@ public class SubScreenService extends Service {
         sendBroadcast(i);
     }
 
+    /** Tells system_server's hook whether to capture rear touch events. */
+    private void sendGestureCaptureBroadcast(boolean enable) {
+        Intent i = new Intent("top.mlyr.subscreen.GESTURE_CAPTURE");
+        i.putExtra("enable", enable);
+        sendBroadcast(i);
+    }
+
     private void initStateMachine() {
         DisplayManager dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
         if (dm == null) return;
@@ -200,6 +207,13 @@ public class SubScreenService extends Service {
             if (intent.hasExtra("gesture")) {
                 boolean on = intent.getBooleanExtra("gesture", false);
                 if (stateMachine != null) stateMachine.setGestureEnabled(on);
+                sendGestureCaptureBroadcast(on);
+                // The system_server hook receiver registers ~2s after PMS capture;
+                // re-send once so an early toggle isn't lost.
+                if (on) {
+                    new Handler(Looper.getMainLooper())
+                            .postDelayed(() -> sendGestureCaptureBroadcast(true), 3000);
+                }
             }
         }
         return START_STICKY;

@@ -16,6 +16,8 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -24,7 +26,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : ComponentActivity() {
@@ -122,6 +131,26 @@ fun MainScreen(
         }
     }
     val messenger = remember { Messenger(handler) }
+
+    // ── Real-time rear touch log (exploration) ───────────────────
+    val touchLog = remember { mutableStateListOf<String>() }
+
+    DisposableEffect(Unit) {
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(ctx: android.content.Context, i: android.content.Intent) {
+                if (i.action == "top.mlyr.subscreen.GESTURE_EVENT") {
+                    val line = formatGestureLine(i) ?: return
+                    touchLog.add(0, line)
+                    while (touchLog.size > 300) touchLog.removeAt(touchLog.size - 1)
+                }
+            }
+        }
+        val f = android.content.IntentFilter().apply {
+            addAction("top.mlyr.subscreen.GESTURE_EVENT")
+        }
+        context.registerReceiver(receiver, f, android.content.Context.RECEIVER_EXPORTED)
+        onDispose { context.unregisterReceiver(receiver) }
+    }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -307,8 +336,140 @@ fun MainScreen(
                         val i = Intent(context, SubScreenService::class.java)
                         i.putExtra("gesture", it)
                         context.startService(i)
+                        touchLog.add(0, if (it) "—— 手势捕获已开启 ——" else "—— 手势捕获已关闭 ——")
                     }
                 )
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            var gestureGain by remember {
+                mutableStateOf(prefs.getFloat("gesture_gain", 1.0f))
+            }
+            var gestureInvertX by remember {
+                mutableStateOf(prefs.getBoolean("gesture_invert_x", false))
+            }
+            var gestureInvertY by remember {
+                mutableStateOf(prefs.getBoolean("gesture_invert_y", false))
+            }
+
+            // Sync tuning params to system_server on app start.
+            LaunchedEffect(Unit) {
+                sendGestureConfig(context, gestureGain, gestureInvertX, gestureInvertY)
+            }
+
+            Text(
+                text = "背屏手势参数",
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(Modifier.height(4.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "映射增益",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.width(90.dp)
+                )
+                Slider(
+                    value = gestureGain,
+                    onValueChange = { gestureGain = it },
+                    onValueChangeFinished = {
+                        prefs.edit().putFloat("gesture_gain", gestureGain).apply()
+                        sendGestureConfig(context, gestureGain, gestureInvertX, gestureInvertY)
+                    },
+                    valueRange = 0.5f..3.0f,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = String.format(Locale.US, "%.1f", gestureGain),
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.width(40.dp)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("左右映射翻转", style = MaterialTheme.typography.bodySmall)
+                Switch(
+                    checked = gestureInvertX,
+                    onCheckedChange = {
+                        gestureInvertX = it
+                        prefs.edit().putBoolean("gesture_invert_x", it).apply()
+                        sendGestureConfig(context, gestureGain, gestureInvertX, gestureInvertY)
+                    }
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("上下映射翻转", style = MaterialTheme.typography.bodySmall)
+                Switch(
+                    checked = gestureInvertY,
+                    onCheckedChange = {
+                        gestureInvertY = it
+                        prefs.edit().putBoolean("gesture_invert_y", it).apply()
+                        sendGestureConfig(context, gestureGain, gestureInvertX, gestureInvertY)
+                    }
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            Text(
+                text = "实时触摸日志",
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(Modifier.height(4.dp))
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(220.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFF0A0A0A))
+                    .padding(8.dp)
+            ) {
+                if (touchLog.isEmpty()) {
+                    Text(
+                        text = "开启背屏手势后，在背屏上滑动以捕获触摸事件",
+                        color = Color(0xFF757575),
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                } else {
+                    Text(
+                        text = touchLog.joinToString("\n") { it },
+                        color = Color(0xFF00E676),
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        lineHeight = 14.sp,
+                        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(4.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(onClick = { touchLog.clear() }) {
+                    Text("清空日志")
+                }
             }
 
             Spacer(Modifier.height(8.dp))
@@ -341,5 +502,44 @@ fun MainScreen(
 
             Spacer(Modifier.height(20.dp))
         }
+    }
+}
+
+/** Sends gesture tuning params to system_server's gesture service. */
+private fun sendGestureConfig(
+    context: android.content.Context,
+    gain: Float,
+    invertX: Boolean,
+    invertY: Boolean
+) {
+    val i = Intent("top.mlyr.subscreen.GESTURE_CONFIG")
+    i.putExtra("gain", gain)
+    i.putExtra("invertX", invertX)
+    i.putExtra("invertY", invertY)
+    context.sendBroadcast(i)
+}
+
+/** Formats a GESTURE_EVENT broadcast into a log line. */
+private fun formatGestureLine(intent: Intent): String? {
+    val type = intent.getStringExtra("type") ?: return null
+    val timeText = SimpleDateFormat("HH:mm:ss.SSS", Locale.getDefault())
+        .format(Date(System.currentTimeMillis()))
+    return when (type) {
+        "DOWN", "UP", "MOVE" -> {
+            val x = intent.getFloatExtra("x", 0f)
+            val y = intent.getFloatExtra("y", 0f)
+            "$timeText $type (${x.toInt()}, ${y.toInt()})"
+        }
+        "GESTURE" -> {
+            val sx = intent.getFloatExtra("startX", 0f)
+            val sy = intent.getFloatExtra("startY", 0f)
+            val ex = intent.getFloatExtra("endX", 0f)
+            val ey = intent.getFloatExtra("endY", 0f)
+            val dur = intent.getLongExtra("dur", 0L)
+            val dx = intent.getFloatExtra("dx", 0f)
+            val dy = intent.getFloatExtra("dy", 0f)
+            "$timeText GESTURE start(${sx.toInt()}, ${sy.toInt()}) -> end(${ex.toInt()}, ${ey.toInt()}) dur=${dur}ms d=(${dx.toInt()}, ${dy.toInt()})"
+        }
+        else -> null
     }
 }

@@ -11,6 +11,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 public class SubscreenHook implements IXposedHookLoadPackage {
 
     private static final String TAG = "SubscreenHook";
+    private static ClassLoader sysCl;   // system_server classloader, set in handleLoadPackage
     private static Object cachedPms;
     private static boolean receiverRegistered;
     private static android.content.Context serviceCtx;
@@ -21,6 +22,34 @@ public class SubscreenHook implements IXposedHookLoadPackage {
     private static volatile java.lang.reflect.Field nameField;
     private static final String TARGET_PKG = "top.mlyr.subscreencenter";
     private static volatile int greezeTargetUid = -1;
+
+    // ── Gesture capture (rear-screen touch observation) ────────────
+    private static volatile boolean gestureCaptureEnabled = false;
+    private static volatile boolean gestureTracking = false;
+    private static float gestureStartX, gestureStartY;
+    private static long gestureStartTime;
+    private static long lastMoveSent;
+
+    // ── Gesture service (rear swipe → main-screen scroll injection) ─
+    private static final RearGestureInjector gestureInjector = new RearGestureInjector();
+    private static volatile boolean lastGateActive = false;
+    private static final android.graphics.Point mainSizePx = new android.graphics.Point();
+    private static int injectLogCounter = 0;
+    private static int injectProbeCounter = 0;
+    private static volatile Object imsInstance;   // InputManagerService, captured from probe hook
+    private static volatile int injectMode = 2;   // 2=WAIT_FOR_FINISH (matches shell), 0=ASYNC
+
+    // Non-blocking injection: the input thread posts to a dedicated handler.
+    private static android.os.HandlerThread injectThread;
+    private static android.os.Handler injectHandler;
+    private static final int SYNTH_POINTER_ID = 0;   // match shell `input` (pointerId 0)
+
+    // Cached reflection (avoid per-event lookups on the hot path).
+    private static Class<?> cachedImClass;
+    private static java.lang.reflect.Method cachedImGetInstance;
+    private static java.lang.reflect.Method cachedImInject;
+    private static Class<?> cachedImsClass;
+    private static java.lang.reflect.Method cachedImsInject;
 
     static {
         XposedBridge.log("SubscreenHook loaded successfully");
@@ -35,6 +64,7 @@ public class SubscreenHook implements IXposedHookLoadPackage {
 
         Log.i(TAG, "handleLoadPackage: entering system_server, classLoader="
                 + (lpparam.classLoader != null ? lpparam.classLoader.toString() : "null"));
+        sysCl = lpparam.classLoader;
 
         try {
             Class<?> stubIface = XposedHelpers.findClass(
@@ -286,6 +316,9 @@ public class SubscreenHook implements IXposedHookLoadPackage {
             // reference comparison (no reflection, no allocation).
             installProcessStateGuard(lpparam.classLoader);
             installGreezeExemptHooks(lpparam.classLoader);
+            installGestureCaptureHook(lpparam.classLoader);
+            installScrollInjectionHook(lpparam.classLoader);
+            ensureInjectHandler();
 
             Log.i(TAG, "handleLoadPackage: ALL HOOKS DONE. cachedPms="
                     + (cachedPms != null ? "SET" : "NULL")
@@ -480,6 +513,555 @@ public class SubscreenHook implements IXposedHookLoadPackage {
         }
     }
 
+    // ── Gesture capture (rear-screen touch observation) ─────────────
+    // Hooks MiuiSubscreenDoubleTapGesture.onPointerEvent — the unified
+    // entry for ALL rear-display touch events (runs in the InputReader
+    // pipeline inside system_server). Observation only: the original
+    // double-tap detection is left untouched (no setResult). Captured
+    // events are relayed to the app process as GESTURE_EVENT broadcasts
+    // so the MainActivity log area can display live touch data while we
+    // explore the gesture-service pipeline.
+    private static void installGestureCaptureHook(ClassLoader cl) {
+        hookGestureCapture(cl, 0);
+    }
+
+    private static void hookGestureCapture(ClassLoader cl, int attempt) {
+        try {
+            Class<?> gestureClass = XposedHelpers.findClass(
+                    "com.miui.server.input.gesture.multifingergesture.gesture.MiuiSubscreenDoubleTapGesture",
+                    cl);
+            XposedHelpers.findAndHookMethod(gestureClass, "onPointerEvent",
+                    android.view.MotionEvent.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                            if (!gestureCaptureEnabled) return;
+                            if (param.args == null || param.args.length < 1) return;
+                            Object evObj = param.args[0];
+                            if (!(evObj instanceof android.view.MotionEvent)) return;
+                            handleRearTouch((android.view.MotionEvent) evObj);
+                        }
+                    });
+            XposedBridge.log("[gesture] onPointerEvent hook installed");
+            Log.i(TAG, "Gesture capture hook installed");
+        } catch (Throwable t) {
+            if (attempt < 10) {
+                final int next = attempt + 1;
+                final ClassLoader fcl = cl;
+                Log.w(TAG, "Gesture capture hook retry #" + next + ": " + t.getMessage());
+                new android.os.Handler(android.os.Looper.getMainLooper())
+                        .postDelayed(() -> hookGestureCapture(fcl, next), 1000L * next);
+            } else {
+                Log.e(TAG, "Gesture capture hook FAILED after retries: " + t.getMessage());
+                XposedBridge.log("[gesture] onPointerEvent hook FAILED after retries: "
+                        + t.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Unified rear-touch entry. Two independent consumers:
+     *  1. observation layer (gestureCaptureEnabled): relays raw events to the
+     *     app's log area (unchanged behaviour).
+     *  2. gesture service layer (gestureActive()): converts swipes into
+     *     AXIS_VSCROLL / AXIS_HSCROLL injections on the main display.
+     * Each is gated separately; the gate flip is watched so the injector
+     * state is reset the moment the service is no longer active.
+     */
+    private static void handleRearTouch(android.view.MotionEvent ev) {
+        try {
+            boolean capture = gestureCaptureEnabled;
+            boolean inject = gestureActive();
+
+            if (inject != lastGateActive) {
+                lastGateActive = inject;
+                Log.d(TAG, "gesture gate -> " + inject
+                        + " (cachedState=" + cachedState
+                        + ", capture=" + gestureCaptureEnabled + ")");
+                if (!inject) gestureInjector.reset();
+            }
+
+            int action = ev.getActionMasked();
+            long now = android.os.SystemClock.uptimeMillis();
+            float x = ev.getX();
+            float y = ev.getY();
+
+            // ── gesture service layer ──────────────────────────────
+            if (inject) {
+                switch (action) {
+                    case android.view.MotionEvent.ACTION_DOWN:
+                        refreshMainDisplaySize();
+                        gestureInjector.onDown(x, y, now);
+                        break;
+                    case android.view.MotionEvent.ACTION_MOVE:
+                        gestureInjector.onMove(x, y, now);
+                        break;
+                    case android.view.MotionEvent.ACTION_UP:
+                        gestureInjector.onUp(x, y, now);
+                        break;
+                    case android.view.MotionEvent.ACTION_CANCEL:
+                        gestureInjector.onCancel(now);
+                        break;
+                }
+            }
+
+            // ── observation layer (app log area) ───────────────────
+            if (capture) {
+                switch (action) {
+                    case android.view.MotionEvent.ACTION_DOWN: {
+                        gestureTracking = true;
+                        gestureStartX = x;
+                        gestureStartY = y;
+                        gestureStartTime = now;
+                        lastMoveSent = 0;
+                        sendGestureEvent("DOWN", x, y, now);
+                        break;
+                    }
+                    case android.view.MotionEvent.ACTION_MOVE: {
+                        if (gestureTracking && now - lastMoveSent >= 25) {
+                            lastMoveSent = now;
+                            sendGestureEvent("MOVE", x, y, now);
+                        }
+                        break;
+                    }
+                    case android.view.MotionEvent.ACTION_UP: {
+                        if (gestureTracking) {
+                            sendGestureEvent("UP", x, y, now);
+                            sendGestureSummary(gestureStartX, gestureStartY,
+                                    x, y, now - gestureStartTime,
+                                    x - gestureStartX, y - gestureStartY, now);
+                        }
+                        gestureTracking = false;
+                        break;
+                    }
+                    case android.view.MotionEvent.ACTION_CANCEL: {
+                        gestureTracking = false;
+                        break;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /** True when the gesture service should actively map rear swipes to scrolls. */
+    private static boolean gestureActive() {
+        return gestureCaptureEnabled
+                && ("GESTURE_MODE".equals(cachedState)
+                    || "OVERLAY_ON_GESTURE".equals(cachedState));
+    }
+
+    // ── Scroll injection (AXIS_VSCROLL / AXIS_HSCROLL to main display) ─
+
+    private static void refreshMainDisplaySize() {
+        if (serviceCtx == null) return;
+        try {
+            android.hardware.display.DisplayManager dm = (android.hardware.display.DisplayManager)
+                    serviceCtx.getSystemService(android.content.Context.DISPLAY_SERVICE);
+            if (dm != null) {
+                android.view.Display d = dm.getDisplay(0);
+                if (d != null) d.getRealSize(mainSizePx);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /** Anchor point for the synthetic pointer (fraction of main display). */
+    private static float[] computeAnchorPx() {
+        if (mainSizePx.x <= 0 || mainSizePx.y <= 0) refreshMainDisplaySize();
+        int w = mainSizePx.x, h = mainSizePx.y;
+        if (w <= 0 || h <= 0) return new float[]{1080f, 800f};  // last-resort fallback
+        float ax = Math.max(0.05f, Math.min(0.95f, gestureInjector.anchorXFrac));
+        float ay = Math.max(0.05f, Math.min(0.95f, gestureInjector.anchorYFrac));
+        return new float[]{w * ax, h * ay};
+    }
+
+    /** Single-threaded injection worker so the input thread never blocks. */
+    private static void ensureInjectHandler() {
+        if (injectHandler != null) return;
+        try {
+            injectThread = new android.os.HandlerThread("RearInjection");
+            injectThread.start();
+            injectHandler = new android.os.Handler(injectThread.getLooper());
+            Log.d(TAG, "injection handler thread started");
+        } catch (Throwable t) {
+            Log.e(TAG, "ensureInjectHandler FAILED: " + t.getMessage());
+        }
+    }
+
+    /** Non-blocking: enqueues a synthetic touch injection on the worker thread. */
+    private static void postInject(int action, float x, float y, long downTime, long eventTime) {
+        if (injectHandler == null) return;
+        try {
+            injectHandler.post(() -> injectTouch(x, y, action, downTime, eventTime));
+        } catch (Throwable ignored) {}
+    }
+
+    /** Builds + injects a synthetic SOURCE_TOUCHSCREEN event (runs on the worker thread). */
+    private static void injectTouch(float x, float y, int action, long downTime, long eventTime) {
+        try {
+            android.view.MotionEvent.PointerProperties[] props =
+                    new android.view.MotionEvent.PointerProperties[1];
+            props[0] = new android.view.MotionEvent.PointerProperties();
+            props[0].id = SYNTH_POINTER_ID;
+            props[0].toolType = android.view.MotionEvent.TOOL_TYPE_FINGER;
+            android.view.MotionEvent.PointerCoords[] coords =
+                    new android.view.MotionEvent.PointerCoords[1];
+            coords[0] = new android.view.MotionEvent.PointerCoords();
+            coords[0].x = x;
+            coords[0].y = y;
+            android.view.MotionEvent ev = android.view.MotionEvent.obtain(
+                    downTime, eventTime, action, 1, props, coords,
+                    0, 0, 0f, 0f, gestureInjector.synthDeviceId, 0,
+                    android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
+            if (action == android.view.MotionEvent.ACTION_DOWN) {
+                int dpy = getMotionEventDisplayId(ev);
+                Log.d(TAG, "inject DOWN x=" + x + " y=" + y + " dev="
+                        + gestureInjector.synthDeviceId + " disp=" + dpy
+                        + " src=" + Integer.toHexString(ev.getSource()));
+            }
+            injectMotionEvent(ev);
+        } catch (Throwable t) {
+            Log.e(TAG, "injectTouch FAILED: " + t.getClass().getSimpleName()
+                    + " " + t.getMessage());
+        }
+    }
+
+    /** Hidden API read-back so we can confirm the injected event's displayId. */
+    private static int getMotionEventDisplayId(android.view.MotionEvent ev) {
+        try {
+            Object r = android.view.MotionEvent.class.getMethod("getDisplayId").invoke(ev);
+            return (r instanceof Integer) ? (Integer) r : -2;
+        } catch (Throwable t) {
+            return -2;   // -2 = reflection failed
+        }
+    }
+
+    /**
+     * Injects a MotionEvent into the main display.
+     * On this Android 16 / Xiaomi build the input client class is
+     * android.hardware.input.InputManager (android.view.InputManager was
+     * removed after the S refactor — ClassNotFoundException proves it).
+     * Xiaomi's fork has no pid==myPid self-injection guard in the
+     * injectInputEventToTarget path, so system_server injection passes.
+     * Fallback: call injectInputEventToTarget directly on the captured
+     * InputManagerService instance. INJECT_INPUT_EVENT_MODE_ASYNC = 0.
+     */
+    private static void injectMotionEvent(android.view.MotionEvent ev) {
+        try {
+            setMotionEventDisplayId(ev, 0);
+            boolean ok = injectViaHardwareInputManager(ev);
+            if (!ok) ok = injectViaImsInstance(ev);
+            // DIAGNOSTIC: rate-limited accept/reject signal.
+            if (!ok || (++injectLogCounter & 0xF) == 0) {
+                Log.d(TAG, "injectInputEvent ret=" + ok);
+            }
+            ev.recycle();
+        } catch (Throwable t) {
+            Log.e(TAG, "injectMotionEvent FAILED: "
+                    + t.getClass().getSimpleName() + " " + t.getMessage());
+            try { ev.recycle(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static boolean injectViaHardwareInputManager(android.view.MotionEvent ev) {
+        try {
+            if (cachedImClass == null) {
+                cachedImClass = XposedHelpers.findClass(
+                        "android.hardware.input.InputManager", sysCl);
+                cachedImGetInstance = cachedImClass.getMethod("getInstance");
+                cachedImInject = cachedImClass.getMethod("injectInputEvent",
+                        android.view.InputEvent.class, int.class);
+            }
+            Object im = cachedImGetInstance.invoke(null);
+            Object ret = cachedImInject.invoke(im, ev, injectMode);
+            return (ret instanceof Boolean) && (Boolean) ret;
+        } catch (Throwable t) {
+            Log.w(TAG, "injectViaHardwareInputManager failed: " + t.getMessage());
+            return false;
+        }
+    }
+
+    private static boolean injectViaImsInstance(android.view.MotionEvent ev) {
+        if (imsInstance == null) return false;
+        try {
+            if (cachedImsClass == null) {
+                cachedImsClass = XposedHelpers.findClass(
+                        "com.android.server.input.InputManagerService", sysCl);
+                cachedImsInject = cachedImsClass.getMethod("injectInputEventToTarget",
+                        android.view.InputEvent.class, int.class, int.class,
+                        boolean.class, String[].class);
+            }
+            Object ret = cachedImsInject.invoke(imsInstance, ev, injectMode, -1, false, (Object) null);
+            return (ret instanceof Boolean) && (Boolean) ret;
+        } catch (Throwable t) {
+            Log.w(TAG, "injectViaImsInstance failed: " + t.getMessage());
+            return false;
+        }
+    }
+
+    private static void setMotionEventDisplayId(android.view.MotionEvent ev, int displayId) {
+        try {
+            android.view.MotionEvent.class.getMethod("setDisplayId", int.class)
+                    .invoke(ev, displayId);
+        } catch (Throwable ignored) {}
+    }
+
+    /** Applies runtime tuning params from the GESTURE_CONFIG broadcast. */
+    private static void applyGestureConfig(android.content.Intent intent) {
+        try {
+            if (intent.hasExtra("gain"))
+                gestureInjector.gain = intent.getFloatExtra("gain", 1.0f);
+            if (intent.hasExtra("armThreshold"))
+                gestureInjector.armThresholdPx = intent.getFloatExtra("armThreshold", 15f);
+            if (intent.hasExtra("injectInterval"))
+                gestureInjector.injectIntervalMs = intent.getLongExtra("injectInterval", 16L);
+            if (intent.hasExtra("anchorX"))
+                gestureInjector.anchorXFrac = intent.getFloatExtra("anchorX", 0.5f);
+            if (intent.hasExtra("anchorY"))
+                gestureInjector.anchorYFrac = intent.getFloatExtra("anchorY", 0.4f);
+            if (intent.hasExtra("deviceId"))
+                gestureInjector.synthDeviceId = intent.getIntExtra("deviceId", 0);
+            if (intent.hasExtra("injectMode"))
+                injectMode = intent.getIntExtra("injectMode", 2);
+            if (intent.hasExtra("invertX"))
+                gestureInjector.invertX = intent.getBooleanExtra("invertX", false);
+            if (intent.hasExtra("invertY"))
+                gestureInjector.invertY = intent.getBooleanExtra("invertY", false);
+            Log.d(TAG, "GESTURE_CONFIG applied: gain=" + gestureInjector.gain
+                    + " arm=" + gestureInjector.armThresholdPx
+                    + " interval=" + gestureInjector.injectIntervalMs
+                    + " anchor=(" + gestureInjector.anchorXFrac
+                    + "," + gestureInjector.anchorYFrac + ")"
+                    + " devId=" + gestureInjector.synthDeviceId
+                    + " invX=" + gestureInjector.invertX
+                    + " invY=" + gestureInjector.invertY);
+        } catch (Throwable ignored) {}
+    }
+
+    /**
+     * Diagnostic probe on InputManagerService.injectInputEventToTarget —
+     * the unified entry (both the public injectInputEvent helper and the
+     * Binder entry route through it). Xiaomi's fork has NO pid==myPid
+     * self-injection guard here (verified against decompiled sources), so
+     * system_server injection passes as long as INJECT_EVENTS is held.
+     * This probe only confirms our events reach the server's injector.
+     */
+    private static void installScrollInjectionHook(ClassLoader cl) {
+        retryHook("[scroll]", cl, () -> {
+            Class<?> ims = XposedHelpers.findClass(
+                    "com.android.server.input.InputManagerService", cl);
+            XposedHelpers.findAndHookMethod(ims, "injectInputEventToTarget",
+                    android.view.InputEvent.class, int.class, int.class,
+                    boolean.class, String[].class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                            if (imsInstance == null && param.thisObject != null) {
+                                imsInstance = param.thisObject;
+                                Log.d(TAG, "captured InputManagerService instance");
+                            }
+                            if ((++injectProbeCounter & 0x1F) != 0) return;  // every 32nd
+                            try {
+                                int callingPid = android.os.Binder.getCallingPid();
+                                int callingUid = android.os.Binder.getCallingUid();
+                                if (param.args == null || param.args.length < 1) return;
+                                android.view.InputEvent ev =
+                                        (android.view.InputEvent) param.args[0];
+                                String desc = ev instanceof android.view.MotionEvent
+                                        ? android.view.MotionEvent.actionToString(
+                                                ((android.view.MotionEvent) ev).getActionMasked())
+                                        : ev.getClass().getSimpleName();
+                                Log.d(TAG, "probe: injectInputEventToTarget reached, ev=" + desc
+                                        + " callerPid=" + callingPid
+                                        + " callerUid=" + callingUid
+                                        + " myPid=" + android.os.Process.myPid());
+                            } catch (Throwable ignored) {}
+                        }
+                    });
+        });
+    }
+
+    private interface HookInstaller { void install() throws Throwable; }
+
+    /** Install a hook with exponential backoff retries; never throws. */
+    private static void retryHook(String tag, ClassLoader cl, HookInstaller installer) {
+        retryHook(tag, cl, installer, 0);
+    }
+
+    private static void retryHook(String tag, ClassLoader cl, HookInstaller installer, int attempt) {
+        try {
+            installer.install();
+            XposedBridge.log(tag + " installed");
+            Log.i(TAG, tag + " installed");
+        } catch (Throwable t) {
+            if (attempt < 8) {
+                final int next = attempt + 1;
+                final ClassLoader fcl = cl;
+                Log.w(TAG, tag + " retry #" + next + ": " + t.getMessage());
+                new android.os.Handler(android.os.Looper.getMainLooper())
+                        .postDelayed(() -> retryHook(tag, fcl, installer, next), 1000L * next);
+            } else {
+                Log.e(TAG, tag + " FAILED after retries: " + t.getMessage());
+                XposedBridge.log(tag + " FAILED after retries: " + t.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Touchpad mode: redirects the rear finger 1:1 (×gain) onto a synthetic
+     * touch anchored at a fixed point on the main display, with NO intent
+     * translation — the focused app interprets the resulting drag natively
+     * (scroll, fling, overscroll all handled by the view).
+     *
+     * Non-blocking contract: the input thread (this class's caller) only
+     * does float math and posts injectable events to a dedicated handler
+     * thread. MOVE posting is throttled to injectIntervalMs; the latest
+     * position is held between ticks so the view still receives the full
+     * finger displacement. A short arming threshold suppresses rear taps so
+     * they never click the anchor. Every path that could leave a synthetic
+     * pointer down must release it (UP/CANCEL) to avoid a stuck touch.
+     */
+    private static final class RearGestureInjector {
+        // ── runtime-tunable config (main-thread writes, input-thread reads) ──
+        volatile float gain = 1.0f;
+        volatile float armThresholdPx = 15f;
+        volatile long injectIntervalMs = 16L;
+        volatile float anchorXFrac = 0.5f;
+        volatile float anchorYFrac = 0.4f;
+        volatile int synthDeviceId = 0;   // match shell `input` (0 = virtual); tunable
+        volatile boolean invertX = false;  // flip left/right mapping
+        volatile boolean invertY = false;  // flip up/down mapping
+
+        // ── per-gesture state (input thread only) ──
+        private boolean arming;
+        private boolean engaged;          // synthetic DOWN posted
+        private float rearStartX, rearStartY;
+        private float lastRearX, lastRearY;
+        private float anchorPxX, anchorPxY;
+        private float synthX, synthY;
+        private long synthDownTime;
+        private long lastInjectTime;
+        private long lastLogTime;
+
+        void reset() {
+            if (engaged) {
+                postInject(android.view.MotionEvent.ACTION_UP, synthX, synthY,
+                        synthDownTime, android.os.SystemClock.uptimeMillis());
+            }
+            arming = false;
+            engaged = false;
+            Log.d(TAG, "touchpad reset");
+        }
+
+        void onDown(float x, float y, long now) {
+            arming = true;
+            engaged = false;
+            rearStartX = lastRearX = x;
+            rearStartY = lastRearY = y;
+            float[] a = computeAnchorPx();
+            anchorPxX = a[0];
+            anchorPxY = a[1];
+            synthX = anchorPxX;
+            synthY = anchorPxY;
+            lastInjectTime = 0L;
+            Log.d(TAG, "touchpad DOWN rear=(" + x + "," + y
+                    + ") anchor=(" + anchorPxX + "," + anchorPxY + ")");
+        }
+
+        void onMove(float x, float y, long now) {
+            if (!arming && !engaged) return;
+            float dx = x - lastRearX;
+            float dy = y - lastRearY;
+            lastRearX = x;
+            lastRearY = y;
+            synthX += (invertX ? -dx : dx) * gain;
+            synthY += (invertY ? -dy : dy) * gain;
+
+            if (!engaged) {
+                float distX = x - rearStartX;
+                float distY = y - rearStartY;
+                if (Math.abs(distX) < armThresholdPx && Math.abs(distY) < armThresholdPx) {
+                    logThrottled(now, "arm");
+                    return;
+                }
+                engaged = true;
+                synthDownTime = now;
+                lastInjectTime = 0L;
+                postInject(android.view.MotionEvent.ACTION_DOWN, synthX, synthY,
+                        now, now);
+                Log.d(TAG, "touchpad ENGAGED at (" + synthX + "," + synthY + ")");
+                return;
+            }
+
+            if (now - lastInjectTime < injectIntervalMs) return;  // throttle
+            lastInjectTime = now;
+            postInject(android.view.MotionEvent.ACTION_MOVE, synthX, synthY,
+                    synthDownTime, now);
+            logThrottled(now, "move");
+        }
+
+        void onUp(float x, float y, long now) {
+            if (engaged) {
+                float fx = (x - rearStartX) * gain * (invertX ? -1f : 1f);
+                float fy = (y - rearStartY) * gain * (invertY ? -1f : 1f);
+                synthX = anchorPxX + fx;
+                synthY = anchorPxY + fy;
+                postInject(android.view.MotionEvent.ACTION_UP, synthX, synthY,
+                        synthDownTime, now);
+            }
+            arming = false;
+            engaged = false;
+            Log.d(TAG, "touchpad UP");
+        }
+
+        void onCancel(long now) {
+            if (engaged) {
+                postInject(android.view.MotionEvent.ACTION_CANCEL, 0f, 0f,
+                        synthDownTime, now);
+            }
+            arming = false;
+            engaged = false;
+            Log.d(TAG, "touchpad CANCEL");
+        }
+
+        private void logThrottled(long now, String tag) {
+            if (now - lastLogTime < 60) return;
+            lastLogTime = now;
+            Log.d(TAG, "touchpad " + tag + " synth=(" + synthX + "," + synthY + ")");
+        }
+    }
+
+    private static void sendGestureEvent(String type, float x, float y, long t) {
+        if (serviceCtx == null) return;
+        try {
+            android.content.Intent i = new android.content.Intent("top.mlyr.subscreen.GESTURE_EVENT");
+            i.addFlags(android.content.Intent.FLAG_RECEIVER_FOREGROUND);
+            i.putExtra("type", type);
+            i.putExtra("x", x);
+            i.putExtra("y", y);
+            i.putExtra("time", t);
+            serviceCtx.sendBroadcast(i);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void sendGestureSummary(float sx, float sy, float ex, float ey,
+            long dur, float dx, float dy, long t) {
+        if (serviceCtx == null) return;
+        try {
+            android.content.Intent i = new android.content.Intent("top.mlyr.subscreen.GESTURE_EVENT");
+            i.addFlags(android.content.Intent.FLAG_RECEIVER_FOREGROUND);
+            i.putExtra("type", "GESTURE");
+            i.putExtra("startX", sx);
+            i.putExtra("startY", sy);
+            i.putExtra("endX", ex);
+            i.putExtra("endY", ey);
+            i.putExtra("dur", dur);
+            i.putExtra("dx", dx);
+            i.putExtra("dy", dy);
+            i.putExtra("time", t);
+            serviceCtx.sendBroadcast(i);
+        } catch (Throwable ignored) {}
+    }
+
     private static void relayUserDoubleClick() {
         try {
             if (serviceCtx != null) {
@@ -604,6 +1186,8 @@ public class SubscreenHook implements IXposedHookLoadPackage {
             filter.addAction("top.mlyr.subscreen.REGISTER_KEEPER");
             filter.addAction("top.mlyr.subscreen.STATE_SYNC");
             filter.addAction("top.mlyr.subscreen.COVER_BLOCK");
+            filter.addAction("top.mlyr.subscreen.GESTURE_CAPTURE");
+            filter.addAction("top.mlyr.subscreen.GESTURE_CONFIG");
 
             ctx.registerReceiver(new android.content.BroadcastReceiver() {
                 @Override
@@ -684,6 +1268,7 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                     }
                     if ("top.mlyr.subscreen.STATE_SYNC".equals(action)) {
                         cachedState = intent.getStringExtra("state");
+                        Log.d(TAG, "STATE_SYNC: cachedState=" + cachedState);
                         return;
                     }
                     if ("top.mlyr.subscreen.COVER_BLOCK".equals(action)) {
@@ -694,6 +1279,17 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                                     c.getContentResolver(), "subscreen_cover_block", block ? 1 : 0);
                         } catch (Throwable ignored) {}
                         Log.d(TAG, "COVER_BLOCK: set to " + block);
+                        return;
+                    }
+                    if ("top.mlyr.subscreen.GESTURE_CAPTURE".equals(action)) {
+                        boolean enable = intent.getBooleanExtra("enable", false);
+                        gestureCaptureEnabled = enable;
+                        if (!enable) gestureTracking = false;
+                        Log.d(TAG, "GESTURE_CAPTURE set to " + enable);
+                        return;
+                    }
+                    if ("top.mlyr.subscreen.GESTURE_CONFIG".equals(action)) {
+                        applyGestureConfig(intent);
                         return;
                     }
                     if ("top.mlyr.subscreen.REGISTER_KEEPER".equals(action)) {
@@ -710,7 +1306,7 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                     }
                 }
             }, filter, android.content.Context.RECEIVER_EXPORTED);
-            Log.i(TAG, "registerCommandReceiver: SUCCESS — 7 actions registered");
+            Log.i(TAG, "registerCommandReceiver: SUCCESS — 9 actions registered");
         } catch (Throwable t) {
             Log.e(TAG, "registerCommandReceiver FAILED: " + t.getClass().getSimpleName()
                     + " " + t.getMessage());
