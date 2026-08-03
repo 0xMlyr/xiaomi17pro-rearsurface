@@ -21,13 +21,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -126,21 +122,6 @@ fun MainScreen(
         }
     }
     val messenger = remember { Messenger(handler) }
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-
-    LaunchedEffect(lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (true) {
-                if (autoBrightness && !isDragging) {
-                    val bi = Intent("top.mlyr.subscreen.GET_BRIGHTNESS")
-                    bi.putExtra("replyTo", messenger)
-                    bi.putExtra("requestId", requestIdCounter.incrementAndGet())
-                    context.sendBroadcast(bi)
-                }
-                delay(2000)
-            }
-        }
-    }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -175,39 +156,6 @@ fun MainScreen(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Brightness",
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.width(90.dp)
-                )
-                var wakeFired by remember { mutableStateOf(false) }
-                Slider(
-                    value = animatedBrightness,
-                    onValueChange = { v ->
-                        if (!wakeFired) {
-                            onWake()
-                            wakeFired = true
-                        }
-                        isDragging = true
-                        brightness = v
-                        onBrightnessChanged(v, true)
-                    },
-                    onValueChangeFinished = {
-                        wakeFired = false
-                        isDragging = false
-                    },
-                    valueRange = 0f..1f,
-                    enabled = !autoBrightness,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            Spacer(Modifier.height(8.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -223,6 +171,40 @@ fun MainScreen(
                         context.sendBroadcast(bi)
                     }
                 )
+            }
+
+            if (!autoBrightness) {
+                Spacer(Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Brightness",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.width(90.dp)
+                    )
+                    var wakeFired by remember { mutableStateOf(false) }
+                    Slider(
+                        value = animatedBrightness,
+                        onValueChange = { v ->
+                            if (!wakeFired) {
+                                onWake()
+                                wakeFired = true
+                            }
+                            isDragging = true
+                            brightness = v
+                            onBrightnessChanged(v, true)
+                        },
+                        onValueChangeFinished = {
+                            wakeFired = false
+                            isDragging = false
+                        },
+                        valueRange = 0f..1f,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
 
             Spacer(Modifier.height(8.dp))
