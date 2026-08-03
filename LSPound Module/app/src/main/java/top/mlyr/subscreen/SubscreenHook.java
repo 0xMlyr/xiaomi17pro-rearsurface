@@ -38,6 +38,7 @@ public class SubscreenHook implements IXposedHookLoadPackage {
     private static int injectProbeCounter = 0;
     private static volatile Object imsInstance;   // InputManagerService, captured from probe hook
     private static volatile int injectMode = 2;   // 2=WAIT_FOR_FINISH (matches shell), 0=ASYNC
+    private static volatile float cachedMainSlopPx = -1f;  // main-display touch slop (Tier-2 auto)
 
     // Non-blocking injection: the input thread posts to a dedicated handler.
     private static android.os.HandlerThread injectThread;
@@ -319,6 +320,23 @@ public class SubscreenHook implements IXposedHookLoadPackage {
             installGestureCaptureHook(lpparam.classLoader);
             installScrollInjectionHook(lpparam.classLoader);
             ensureInjectHandler();
+
+            // Mark module active. Reaching here means LSPosed loaded this module into
+            // system_server (the definitive enabled signal). The app process can't detect
+            // this via Class.forName(XposedBridge) because LSPosed only injects the Xposed
+            // API into processes covered by a module scope (ours is android only).
+            try {
+                Class<?> at = Class.forName("android.app.ActivityThread");
+                Object atObj = at.getMethod("currentActivityThread").invoke(null);
+                android.content.Context sc = (android.content.Context)
+                        at.getMethod("getSystemContext").invoke(atObj);
+                android.provider.Settings.Secure.putInt(
+                        sc.getContentResolver(), "subscreen_module_active", 1);
+                Log.i(TAG, "ACTIVE: module activation marker written (handleLoadPackage)");
+                XposedBridge.log("SubscreenHook: module active marker written (handleLoadPackage)");
+            } catch (Throwable t) {
+                Log.w(TAG, "ACTIVE: marker write failed in handleLoadPackage: " + t.getMessage());
+            }
 
             Log.i(TAG, "handleLoadPackage: ALL HOOKS DONE. cachedPms="
                     + (cachedPms != null ? "SET" : "NULL")
@@ -674,6 +692,22 @@ public class SubscreenHook implements IXposedHookLoadPackage {
         return new float[]{w * ax, h * ay};
     }
 
+    /** Main display's effective touch slop in px (Tier-2 auto mode). ~8dp @ 520dpi = 26px. */
+    private static float mainScreenSlopPx() {
+        float s = cachedMainSlopPx;
+        if (s >= 0f) return s;
+        try {
+            if (serviceCtx != null) {
+                s = android.view.ViewConfiguration.get(serviceCtx).getScaledTouchSlop();
+            }
+            if (!(s > 0f)) s = 26f;
+        } catch (Throwable t) {
+            s = 26f;
+        }
+        cachedMainSlopPx = s;
+        return s;
+    }
+
     /** Single-threaded injection worker so the input thread never blocks. */
     private static void ensureInjectHandler() {
         if (injectHandler != null) return;
@@ -826,6 +860,9 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                 gestureInjector.invertX = intent.getBooleanExtra("invertX", false);
             if (intent.hasExtra("invertY"))
                 gestureInjector.invertY = intent.getBooleanExtra("invertY", false);
+            if (intent.hasExtra("suppressThreshold"))
+                gestureInjector.suppressThresholdPx =
+                        intent.getFloatExtra("suppressThreshold", 0f);
             Log.d(TAG, "GESTURE_CONFIG applied: gain=" + gestureInjector.gain
                     + " arm=" + gestureInjector.armThresholdPx
                     + " interval=" + gestureInjector.injectIntervalMs
@@ -833,7 +870,8 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                     + "," + gestureInjector.anchorYFrac + ")"
                     + " devId=" + gestureInjector.synthDeviceId
                     + " invX=" + gestureInjector.invertX
-                    + " invY=" + gestureInjector.invertY);
+                    + " invY=" + gestureInjector.invertY
+                    + " suppress=" + gestureInjector.suppressThresholdPx);
         } catch (Throwable ignored) {}
     }
 
@@ -916,20 +954,29 @@ public class SubscreenHook implements IXposedHookLoadPackage {
      * does float math and posts injectable events to a dedicated handler
      * thread. MOVE posting is throttled to injectIntervalMs; the latest
      * position is held between ticks so the view still receives the full
-     * finger displacement. A short arming threshold suppresses rear taps so
-     * they never click the anchor. Every path that could leave a synthetic
-     * pointer down must release it (UP/CANCEL) to avoid a stuck touch.
+     * finger displacement. A two-tier strategy separates "is this a slide"
+     * from "did the app see enough drag":
+     *   Tier-1 arm (armThresholdPx): rear displacement must cross a slop
+     *     before any synthetic DOWN is injected — taps / double-taps /
+     *     long-presses are consumed locally and never reach the main screen.
+     *   Tier-2 suppress (suppressThresholdPx): on UP, if the drag the app
+     *     actually saw (post-engagement displacement × gain) stayed under the
+     *     main screen's effective touch slop, send CANCEL instead of UP so
+     *     the focused view does not fire an accidental click.
+     * Every path that could leave a synthetic pointer down must release it
+     * (UP/CANCEL) to avoid a stuck touch.
      */
     private static final class RearGestureInjector {
         // ── runtime-tunable config (main-thread writes, input-thread reads) ──
         volatile float gain = 1.0f;
-        volatile float armThresholdPx = 15f;
+        volatile float armThresholdPx = 30f;
         volatile long injectIntervalMs = 16L;
         volatile float anchorXFrac = 0.5f;
         volatile float anchorYFrac = 0.4f;
         volatile int synthDeviceId = 0;   // match shell `input` (0 = virtual); tunable
         volatile boolean invertX = false;  // flip left/right mapping
         volatile boolean invertY = false;  // flip up/down mapping
+        volatile float suppressThresholdPx = 0f;  // 0 = auto: main-display touch slop
 
         // ── per-gesture state (input thread only) ──
         private boolean arming;
@@ -938,6 +985,7 @@ public class SubscreenHook implements IXposedHookLoadPackage {
         private float lastRearX, lastRearY;
         private float anchorPxX, anchorPxY;
         private float synthX, synthY;
+        private float synthDownX, synthDownY;  // injected DOWN position (Tier-2 baseline)
         private long synthDownTime;
         private long lastInjectTime;
         private long lastLogTime;
@@ -986,6 +1034,8 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                 engaged = true;
                 synthDownTime = now;
                 lastInjectTime = 0L;
+                synthDownX = synthX;
+                synthDownY = synthY;
                 postInject(android.view.MotionEvent.ACTION_DOWN, synthX, synthY,
                         now, now);
                 Log.d(TAG, "touchpad ENGAGED at (" + synthX + "," + synthY + ")");
@@ -1005,8 +1055,22 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                 float fy = (y - rearStartY) * gain * (invertY ? -1f : 1f);
                 synthX = anchorPxX + fx;
                 synthY = anchorPxY + fy;
-                postInject(android.view.MotionEvent.ACTION_UP, synthX, synthY,
-                        synthDownTime, now);
+                // Tier-2: the app only counts as "drag" the movement it saw
+                // after the synthetic DOWN. If that is below the main screen's
+                // effective touch slop, it would fire a click on release —
+                // send CANCEL instead to invalidate that click while still
+                // ending the gesture. UP is kept for real drags so scroll
+                // views still receive fling velocity.
+                float dragPx = (float) Math.hypot(synthX - synthDownX, synthY - synthDownY);
+                if (dragPx < effectiveSuppressThreshold()) {
+                    postInject(android.view.MotionEvent.ACTION_CANCEL, synthX, synthY,
+                            synthDownTime, now);
+                    Log.d(TAG, "touchpad UP suppressed drag=" + dragPx
+                            + "px < slop -> CANCEL");
+                } else {
+                    postInject(android.view.MotionEvent.ACTION_UP, synthX, synthY,
+                            synthDownTime, now);
+                }
             }
             arming = false;
             engaged = false;
@@ -1021,6 +1085,12 @@ public class SubscreenHook implements IXposedHookLoadPackage {
             arming = false;
             engaged = false;
             Log.d(TAG, "touchpad CANCEL");
+        }
+
+        /** Tier-2 suppression threshold in px; 0 = auto (main-screen touch slop). */
+        private float effectiveSuppressThreshold() {
+            float t = suppressThresholdPx;
+            return t > 0f ? t : mainScreenSlopPx();
         }
 
         private void logThrottled(long now, String tag) {
@@ -1176,6 +1246,20 @@ public class SubscreenHook implements IXposedHookLoadPackage {
             }
             Log.i(TAG, "registerCommandReceiver: context obtained, package=" + ctx.getPackageName());
             serviceCtx = ctx;
+
+            // Mark module as active. Reaching this code means LSPosed has loaded this
+            // module into system_server, which is the definitive "module enabled" signal.
+            // The app process reads this marker because the Xposed API is NOT injected
+            // into our own app process (scope is android only), so Class.forName on
+            // XposedBridge always fails there.
+            try {
+                android.provider.Settings.Secure.putInt(
+                        ctx.getContentResolver(), "subscreen_module_active", 1);
+                Log.i(TAG, "ACTIVE: module activation marker written");
+                XposedBridge.log("SubscreenHook: module active marker written");
+            } catch (Throwable t) {
+                Log.w(TAG, "ACTIVE: failed to write marker: " + t.getMessage());
+            }
 
             android.content.IntentFilter filter = new android.content.IntentFilter();
             filter.addAction("top.mlyr.subscreen.WAKE");

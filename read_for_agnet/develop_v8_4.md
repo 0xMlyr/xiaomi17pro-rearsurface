@@ -220,3 +220,74 @@ shell 对照实验（`adb shell input swipe`）：注入成功、无 failed 日�
 - **合成触摸注入的 `pointerId` 必须是合法值（0）**，越界 id（250）被原生 InputDispatcher 以 `INPUT_EVENT_INJECTION_FAILED` 拒绝。
 - **AXIS_VSCROLL 是"滚轮单位"语义，视图内 scroll factor 放大（NestedScrollView ≈64px/单位），无法实现 1:1 位置锁定映射**——这是选择触控板方案（合成触摸）的直接原因。
 - 注入链路最终形态：`handleRearTouch` → `RearGestureInjector` → `postInject`(HandlerThread) → `injectTouch` → `injectViaHardwareInputManager`(反射 `android.hardware.input.InputManager`) / `injectViaImsInstance`(反射 `injectInputEventToTarget`)。
+
+---
+
+# v8.4.1 手势点击/滑动冲突治理 + 手势状态通知
+
+> 日期：2026-08-04。本文档末尾追加本节，记录"点击 vs 滑动"冲突的最终落地方案与手势状态通知优化。均为 App 层 + `RearGestureInjector` 变更，`SubscreenHook.java` 改动需重启手机，其余仅 force-stop + start。
+
+## 一、背景：本质冲突
+
+背屏手势态需同时满足两个相互矛盾的需求：
+
+1. **双击切换**（既定设计）：背屏双击 → 系统 `MiuiSubscreenDoubleTapGesture` 检测 → `goToSleepWithDisplayId(1, reason=6)` → Hook relay `UserDoubleClick` → 状态机切换工作状态。该管线与触摸转发完全独立、互不干扰。
+2. **触摸转发**（触控板模型）：原始触摸应完整转发，但设计上**只需转发位移明显的滑动**，点击/长按/双击应被本地吞掉、不污染主屏。
+
+**结论**：不能用时间等待（400ms 双击窗口）做意图判断——会形成明显的滑动感知延迟；改用**物理位移（Touch Slop）迟滞策略**，这也是 Android 原生判定"点击 vs 滑动"的成熟机制。
+
+## 二、Touch Slop 两档转发策略（已实现）
+
+### Tier-1：ARM（区分"是否滑动"）
+
+- `armThresholdPx` 默认 **15 → 30**（`GESTURE_CONFIG` 可热调）。
+- `onDown` 只在本地记录 `rearStartX/Y` 与锚点；`onMove` 累计位移，`|Δ| < armThresholdPx` 期间**绝不转发**（点击/双击/长按本地吞掉）；越过阈值即 `engaged=true` 并注入 DOWN（位于 `anchor + 累计位移×gain`，映射连续无跳变）。
+
+### Tier-2：SUPPRESS（UP 时抑制误点击）
+
+- 新增 `suppressThresholdPx`（默认 **0 = 自动**，`GESTURE_CONFIG` 可覆盖）。
+- 新增 `synthDownX/Y`：注入 DOWN 时记录基准位置。
+- `onUp`：`dragPx = hypot(synth − synthDown)`（应用实际看到的拖拽量，含 gain、post-engagement）与阈值比较：
+  - `dragPx < 阈值` → 注入 **ACTION_CANCEL** 而非 UP，令主屏那次"点击"失效（视图收到 DOWN + 小位移 + CANCEL 不触发 click）；
+  - 否则注入 **ACTION_UP**，保留 fling 惯性（CANCEL 会砍掉滚动动量）。
+- `mainScreenSlopPx()`：`ViewConfiguration.get(serviceCtx).getScaledTouchSlop()` 自动取主屏有效 slop（≈8dp @ 520dpi = 26px），静态缓存。
+
+### 为何滑动的 Down 会"碰到"锚点元素（设计澄清）
+
+单击/双击确实被拦截，但**滑动被转发**时注入的 DOWN 落在固定锚点 (0.5,0.4)；主屏对该像素做命中测试，该处的 View 获得手势解释权。可滚动容器内的按钮会被框架 `onInterceptTouchEvent` 化解（不触发 click）；只有 Slider/ViewPager/地图等**自解释拖拽控件**会把滚动吃掉。属"固定锚点"副作用，与点击泄漏无关（可后续做"锚点 UI 化"）。
+
+## 三、手势状态通知 + 快捷开关（已实现）
+
+### 单一权威源
+
+`SubScreenService.applyGestureState(on)` 统一处理：持久化 prefs(`gesture_enabled`) → 状态机 `setGestureEnabled` → hook `GESTURE_CAPTURE`（含 3s 重发兜底）→ 状态通知 → `GESTURE_STATE_CHANGED` 广播。UI 开关、通知按钮、启动恢复三条路径共用。
+
+- `restoreGestureState()`：服务启动/keeper 拉起时静默恢复，仅手势仍开启时补发状态通知（避免每次开机弹"已关闭"）。
+- `showGestureNotification(on)`：独立通道 `subdashboard_gesture`（IMPORTANCE_HIGH）：
+  - **开启态**："背屏手势已开启 / 双击背屏可退出手势模式" + "关闭手势"动作；
+  - **关闭态**："背屏手势已关闭" + **"开启手势"** 快捷动作（`PendingIntent.getService` → 回到 `applyGestureState` 闭环）。
+- `MainActivity` 监听 `GESTURE_STATE_CHANGED`：仅当值与本地开关不同才更新 `gestureEnabled` + 记录日志（通知按钮切换时 UI 实时跟随，UI 自身切换不重复记录）。
+
+### 悬浮通知（Heads-up）修复
+
+`notify(固定 id)` 对已存在的 id 是**静默更新**，不触发 heads-up（状态栏只多图标、无横幅）。修复：每次状态变更用**递增新通知 id**（`GESTURE_NOTIFY_ID + ++gestureNotifySeq`）并 `cancel` 上一条 → 每次都作为全新通知发布 → 每次进入/退出手势态都弹悬浮横幅；并补 `PRIORITY_HIGH` + `CATEGORY_STATUS` + `DEFAULT_ALL` 强化悬浮信号。
+
+> 已知限制：悬浮横幅仅在**主屏点亮且解锁**时由系统弹出；主屏熄灭/锁定时系统抑制横幅（通知仍进通知栏）。若 HyperOS 应用通知设置关闭"悬浮通知"，需手动开启。
+
+### 其他
+
+- 实时触控日志保留条数 300 → **128**（`MainActivity.kt`）。
+
+## 四、变更文件清单
+
+| 文件 | 变更 |
+|---|---|
+| `SubscreenHook.java` | `armThresholdPx` 15→30、`suppressThresholdPx`(Tier-2)、`synthDownX/Y`、`mainScreenSlopPx()`、`effectiveSuppressThreshold()`、`GESTURE_CONFIG` 增 `suppressThreshold` |
+| `SubScreenService.java` | `applyGestureState`/`restoreGestureState`/`showGestureNotification`/`gestureTogglePendingIntent`/`sendGestureStateBroadcast`、递增通知 id、`GESTURE_STATE_CHANGED` 广播 |
+| `MainActivity.kt` | `GESTURE_STATE_CHANGED` 接收器同步开关、触控日志 300→128 |
+
+## 五、验证
+
+- 构建安装成功（`BUILD SUCCESSFUL`），App 层改动 force-stop + start 生效；`SubscreenHook.java` 改动需重启手机。
+- `dumpsys notification`：channel `subdashboard_gesture` `mImportance=4`（HIGH），通知标题正确发布，关闭态携带"开启手势"动作。
+- 手势状态经 toggle 往返验证后恢复原状。

@@ -1,0 +1,651 @@
+﻿package top.mlyr.subscreen.ui.screen
+
+import android.content.Context
+import android.content.Intent
+import android.os.Handler
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
+import top.mlyr.subscreen.SubScreenService
+import top.mlyr.subscreen.ui.components.card.SuperCard
+import top.mlyr.subscreen.ui.components.motion.ArtRevealItem
+import top.mlyr.subscreen.ui.config.ConfigKeys
+import top.mlyr.subscreen.ui.config.ModuleNavigationBarMode
+import top.mlyr.subscreen.ui.config.PrefsManager.Companion.getPrefsManager
+import top.mlyr.subscreen.ui.icon.AppIcons
+import top.mlyr.subscreen.ui.theme.AppThemeMode
+import top.mlyr.subscreen.ui.theme.rearAcrylicEffect
+import top.mlyr.subscreen.ui.theme.rearAcrylicSource
+import top.mlyr.subscreen.ui.theme.rememberAcrylicHazeState
+import top.mlyr.subscreen.ui.theme.rememberAcrylicHazeStyle
+import top.mlyr.subscreencenter.R
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.ListPopupColumn
+import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.Slider
+import top.yukonga.miuix.kmp.basic.SpinnerDefaults
+import top.yukonga.miuix.kmp.basic.SpinnerEntry
+import top.yukonga.miuix.kmp.basic.SpinnerItemImpl
+import top.yukonga.miuix.kmp.basic.Switch
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TopAppBar
+import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.overlay.OverlayListPopup
+import top.yukonga.miuix.kmp.shapes.SmoothRoundedCornerShape
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.utils.overScrollVertical
+import top.yukonga.miuix.kmp.utils.scrollEndHaptic
+
+@Composable
+fun ConfigScreen(
+    bottomInnerPadding: androidx.compose.ui.unit.Dp = 0.dp,
+    onThemeModeChange: (Int) -> Unit = {},
+    onNavigationBarModeChange: (Int) -> Unit = {},
+) {
+    val scrollBehavior = MiuixScrollBehavior()
+    val context = LocalContext.current
+    val hazeState = rememberAcrylicHazeState()
+    val hazeStyle = rememberAcrylicHazeStyle()
+    val prefsManager = remember { context.getPrefsManager() }
+
+    val touchLog = remember { mutableStateListOf<String>() }
+
+    DisposableEffect(Unit) {
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(ctx: android.content.Context, i: android.content.Intent) {
+                if (i.action == "top.mlyr.subscreen.GESTURE_EVENT") {
+                    val line = formatGestureLine(i) ?: return
+                    touchLog.add(0, line)
+                    while (touchLog.size > 128) touchLog.removeAt(touchLog.size - 1)
+                }
+                if (i.action == "top.mlyr.subscreen.GESTURE_STATE_CHANGED") {
+                    val enabled = i.getBooleanExtra("enabled", false)
+                    touchLog.add(0, if (enabled) "—— 手势已开启 ——" else "—— 手势已关闭 ——")
+                }
+            }
+        }
+        val f = android.content.IntentFilter().apply {
+            addAction("top.mlyr.subscreen.GESTURE_EVENT")
+            addAction("top.mlyr.subscreen.GESTURE_STATE_CHANGED")
+        }
+        context.registerReceiver(receiver, f, android.content.Context.RECEIVER_EXPORTED)
+        onDispose { context.unregisterReceiver(receiver) }
+    }
+
+    // 亮度相关状态
+    var brightness by remember { mutableStateOf(0.5f) }
+    var autoBrightness by remember { mutableStateOf(true) }
+    var keepAwake by remember { mutableStateOf(false) }
+    var coverBlock by remember { mutableStateOf(prefsManager.getBoolean("cover_block", true)) }
+    var gestureEnabled by remember { mutableStateOf(prefsManager.getBoolean("gesture_enabled", false)) }
+    var gestureGain by remember { mutableStateOf(prefsManager.getFloat("gesture_gain", 1.0f)) }
+    var gestureInvertX by remember { mutableStateOf(prefsManager.getBoolean("gesture_invert_x", false)) }
+    var gestureInvertY by remember { mutableStateOf(prefsManager.getBoolean("gesture_invert_y", false)) }
+
+    val themeModeValue = prefsManager.getInt(ConfigKeys.MODULE_THEME_MODE, AppThemeMode.default.value)
+    var showThemePicker by remember { mutableStateOf(false) }
+    val navModeValue = prefsManager.getInt(ConfigKeys.MODULE_NAVIGATION_BAR_MODE, ModuleNavigationBarMode.default.value)
+    var showNavModePicker by remember { mutableStateOf(false) }
+
+    val requestIdCounter = remember { AtomicInteger(0) }
+    val handler = remember {
+        object : Handler(Looper.getMainLooper()) {
+            override fun handleMessage(msg: Message) {
+                when (msg.what) {
+                    1 -> {
+                        val v = msg.data.getFloat("brightness", 0.5f)
+                        if (v in 0f..1f) brightness = v
+                    }
+                }
+            }
+        }
+    }
+    val messenger = remember { Messenger(handler) }
+
+    // 同步初始状态到服务/Hook
+    LaunchedEffect(Unit) {
+        val i = Intent("top.mlyr.subscreen.COVER_BLOCK")
+        i.putExtra("block", coverBlock)
+        context.sendBroadcast(i)
+
+        val g = Intent(context, SubScreenService::class.java)
+        g.putExtra("gesture", gestureEnabled)
+        context.startService(g)
+
+        sendGestureConfig(context, gestureGain, gestureInvertX, gestureInvertY)
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                modifier = Modifier.rearAcrylicEffect(hazeState, hazeStyle),
+                color = Color.Transparent,
+                title = context.getString(R.string.configuration_navigation),
+                scrollBehavior = scrollBehavior,
+            )
+        },
+        contentWindowInsets = WindowInsets.systemBars,
+    ) { paddingValues ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .scrollEndHaptic()
+                .overScrollVertical()
+                .nestedScroll(scrollBehavior.nestedScrollConnection)
+                .rearAcrylicSource(hazeState)
+                .padding(horizontal = 12.dp),
+            contentPadding = PaddingValues(
+                top = paddingValues.calculateTopPadding() + 12.dp,
+                bottom = paddingValues.calculateBottomPadding() + bottomInnerPadding + 12.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            overscrollEffect = null,
+        ) {
+            item {
+                ArtRevealItem(visible = true, delayMillis = 0) {
+                    ConfigSectionTitle(text = context.getString(R.string.config_group_display))
+                }
+            }
+
+            item {
+                ArtRevealItem(visible = true, delayMillis = 40) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        SuperCard(
+                            title = context.getString(R.string.config_theme_mode_title),
+                            summary = context.getString(R.string.config_theme_mode_desc),
+                            startAction = {
+                                Icon(imageVector = AppIcons.DarkMode, contentDescription = null)
+                            },
+                            onClick = { showThemePicker = true },
+                        )
+                    }
+                }
+            }
+
+            item {
+                ArtRevealItem(visible = true, delayMillis = 60) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        SuperCard(
+                            title = context.getString(R.string.config_navbar_mode_title),
+                            summary = context.getString(R.string.config_navbar_mode_desc),
+                            startAction = {
+                                Icon(imageVector = AppIcons.LightMode, contentDescription = null)
+                            },
+                            onClick = { showNavModePicker = true },
+                        )
+                    }
+                }
+            }
+
+            item {
+                ArtRevealItem(visible = true, delayMillis = 40) {
+                    ConfigSectionTitle(text = context.getString(R.string.config_group_rear_power))
+                }
+            }
+
+            item {
+                ArtRevealItem(visible = true, delayMillis = 80) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        SuperCard(
+                            title = context.getString(R.string.config_auto_brightness_title),
+                            summary = context.getString(R.string.config_auto_brightness_desc),
+                            startAction = {
+                                Icon(imageVector = AppIcons.AutoMode, contentDescription = null)
+                            },
+                            endActions = {
+                                Switch(
+                                    checked = autoBrightness,
+                                    onCheckedChange = {
+                                        autoBrightness = it
+                                        val bi = Intent("top.mlyr.subscreen.AUTO_BRIGHTNESS")
+                                        bi.putExtra("enable", it)
+                                        context.sendBroadcast(bi)
+                                        val gi = Intent("top.mlyr.subscreen.GET_BRIGHTNESS")
+                                        gi.putExtra("replyTo", messenger)
+                                        gi.putExtra("requestId", requestIdCounter.incrementAndGet())
+                                        context.sendBroadcast(gi)
+                                    }
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+
+            if (!autoBrightness) {
+                item {
+                    ArtRevealItem(visible = true, delayMillis = 90) {
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Icon(imageVector = AppIcons.BrightnessHigh, contentDescription = null)
+                                    Text(
+                                        text = context.getString(R.string.config_brightness_title),
+                                        style = MiuixTheme.textStyles.title3,
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                                var wakeFired by remember { mutableStateOf(false) }
+                                Slider(
+                                    value = brightness,
+                                    onValueChange = {
+                                        if (!wakeFired) {
+                                            wakeFired = true
+                                            context.sendBroadcast(Intent("top.mlyr.subscreen.EVENT_USER_DOUBLE_CLICK"))
+                                        }
+                                        brightness = it
+                                        val i = Intent("top.mlyr.subscreen.BRIGHTNESS")
+                                        i.putExtra("value", it)
+                                        context.sendBroadcast(i)
+                                    },
+                                    onValueChangeFinished = {
+                                        wakeFired = false
+                                    },
+                                    valueRange = 0f..1f,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                ArtRevealItem(visible = true, delayMillis = 100) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        SuperCard(
+                            title = context.getString(R.string.config_keep_awake_title),
+                            summary = context.getString(R.string.config_keep_awake_desc),
+                            startAction = {
+                                Icon(imageVector = Icons.Rounded.Lock, contentDescription = null)
+                            },
+                            endActions = {
+                                Switch(
+                                    checked = keepAwake,
+                                    onCheckedChange = {
+                                        keepAwake = it
+                                        val i = Intent(context, SubScreenService::class.java)
+                                        i.putExtra("keepAwake", it)
+                                        context.startService(i)
+                                    }
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+
+            item {
+                ArtRevealItem(visible = true, delayMillis = 120) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        SuperCard(
+                            title = context.getString(R.string.config_cover_block_title),
+                            summary = context.getString(R.string.config_cover_block_desc),
+                            startAction = {
+                                Icon(imageVector = AppIcons.Security, contentDescription = null)
+                            },
+                            endActions = {
+                                Switch(
+                                    checked = coverBlock,
+                                    onCheckedChange = {
+                                        coverBlock = it
+                                        prefsManager.putBoolean("cover_block", it)
+                                        val i = Intent("top.mlyr.subscreen.COVER_BLOCK")
+                                        i.putExtra("block", it)
+                                        context.sendBroadcast(i)
+                                    }
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+
+            item {
+                ArtRevealItem(visible = true, delayMillis = 140) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = {
+                                context.sendBroadcast(Intent("top.mlyr.subscreen.EVENT_USER_DOUBLE_CLICK"))
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(imageVector = AppIcons.Power, contentDescription = null)
+                            Text(context.getString(R.string.config_to_sleep))
+                        }
+                        Button(
+                            onClick = {
+                                context.sendBroadcast(Intent("top.mlyr.subscreen.EVENT_USER_DOUBLE_CLICK"))
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(imageVector = AppIcons.LightMode, contentDescription = null)
+                            Text(context.getString(R.string.config_wake_up))
+                        }
+                    }
+                }
+            }
+
+            item {
+                ArtRevealItem(visible = true, delayMillis = 180) {
+                    ConfigSectionTitle(text = context.getString(R.string.config_group_gesture))
+                }
+            }
+
+            item {
+                ArtRevealItem(visible = true, delayMillis = 200) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        SuperCard(
+                            title = context.getString(R.string.config_gesture_title),
+                            summary = context.getString(R.string.config_gesture_desc),
+                            startAction = {
+                                Icon(imageVector = AppIcons.TouchApp, contentDescription = null)
+                            },
+                            endActions = {
+                                Switch(
+                                    checked = gestureEnabled,
+                                    onCheckedChange = {
+                                        gestureEnabled = it
+                                        prefsManager.putBoolean("gesture_enabled", it)
+                                        val i = Intent(context, SubScreenService::class.java)
+                                        i.putExtra("gesture", it)
+                                        context.startService(i)
+                                    }
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+
+            if (gestureEnabled) {
+                item {
+                    ArtRevealItem(visible = true, delayMillis = 220) {
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(imageVector = AppIcons.SmartToy, contentDescription = null)
+                                    Text(
+                                        text = context.getString(R.string.config_gesture_gain_title),
+                                        style = MiuixTheme.textStyles.title3,
+                                        modifier = Modifier.padding(start = 12.dp),
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = context.getString(R.string.config_gesture_gain_desc),
+                                    style = MiuixTheme.textStyles.body2,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Slider(
+                                    value = gestureGain,
+                                    onValueChange = { gestureGain = it },
+                                    onValueChangeFinished = {
+                                        prefsManager.putFloat("gesture_gain", gestureGain)
+                                        sendGestureConfig(context, gestureGain, gestureInvertX, gestureInvertY)
+                                    },
+                                    valueRange = 0.5f..3.0f,
+                                )
+                                Text(
+                                    text = String.format(Locale.US, "%.1f", gestureGain),
+                                    style = MiuixTheme.textStyles.body2,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    modifier = Modifier.align(Alignment.End),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    ArtRevealItem(visible = true, delayMillis = 240) {
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            SuperCard(
+                                title = context.getString(R.string.config_gesture_invert_x_title),
+                                summary = context.getString(R.string.config_gesture_invert_x_desc),
+                                startAction = {
+                                    Icon(imageVector = AppIcons.SwapHoriz, contentDescription = null)
+                                },
+                                endActions = {
+                                    Switch(
+                                        checked = gestureInvertX,
+                                        onCheckedChange = {
+                                            gestureInvertX = it
+                                            prefsManager.putBoolean("gesture_invert_x", it)
+                                            sendGestureConfig(context, gestureGain, gestureInvertX, gestureInvertY)
+                                        }
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+
+                item {
+                    ArtRevealItem(visible = true, delayMillis = 260) {
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            SuperCard(
+                                title = context.getString(R.string.config_gesture_invert_y_title),
+                                summary = context.getString(R.string.config_gesture_invert_y_desc),
+                                startAction = {
+                                    Icon(imageVector = AppIcons.SwapVert, contentDescription = null)
+                                },
+                                endActions = {
+                                    Switch(
+                                        checked = gestureInvertY,
+                                        onCheckedChange = {
+                                            gestureInvertY = it
+                                            prefsManager.putBoolean("gesture_invert_y", it)
+                                            sendGestureConfig(context, gestureGain, gestureInvertX, gestureInvertY)
+                                        }
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+
+                item {
+                    ArtRevealItem(visible = true, delayMillis = 280) {
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Text(
+                                    text = context.getString(R.string.config_touch_log_title),
+                                    style = MiuixTheme.textStyles.title3,
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(220.dp)
+                                        .clip(SmoothRoundedCornerShape(8.dp))
+                                        .background(Color(0xFF0A0A0A)),
+                                ) {
+                                    if (touchLog.isEmpty()) {
+                                        Text(
+                                            text = context.getString(R.string.config_touch_log_hint),
+                                            color = Color(0xFF757575),
+                                            fontSize = 12.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            modifier = Modifier.padding(8.dp),
+                                        )
+                                    } else {
+                                        Text(
+                                            text = touchLog.joinToString("\n") { it },
+                                            color = Color(0xFF00E676),
+                                            fontSize = 11.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            lineHeight = 14.sp,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(8.dp)
+                                                .verticalScroll(rememberScrollState())
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = context.getString(R.string.config_touch_log_retain_hint),
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showThemePicker) {
+        OverlayListPopup(
+            show = showThemePicker,
+            onDismissRequest = { showThemePicker = false },
+        ) {
+            ListPopupColumn {
+                AppThemeMode.entries.forEach { mode ->
+                    SpinnerItemImpl(
+                        entry = SpinnerEntry(
+                            title = context.getString(mode.titleRes)
+                        ),
+                        entryCount = AppThemeMode.entries.size,
+                        isSelected = mode.value == themeModeValue,
+                        index = AppThemeMode.entries.indexOf(mode),
+                        spinnerColors = SpinnerDefaults.spinnerColors(),
+                        onSelectedIndexChange = {
+                            showThemePicker = false
+                            prefsManager.putInt(ConfigKeys.MODULE_THEME_MODE, mode.value)
+                            onThemeModeChange(mode.value)
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    if (showNavModePicker) {
+        OverlayListPopup(
+            show = showNavModePicker,
+            onDismissRequest = { showNavModePicker = false },
+        ) {
+            ListPopupColumn {
+                ModuleNavigationBarMode.entries.forEach { mode ->
+                    SpinnerItemImpl(
+                        entry = SpinnerEntry(
+                            title = mode.title
+                        ),
+                        entryCount = ModuleNavigationBarMode.entries.size,
+                        isSelected = mode.value == navModeValue,
+                        index = ModuleNavigationBarMode.entries.indexOf(mode),
+                        spinnerColors = SpinnerDefaults.spinnerColors(),
+                        onSelectedIndexChange = {
+                            showNavModePicker = false
+                            prefsManager.putInt(ConfigKeys.MODULE_NAVIGATION_BAR_MODE, mode.value)
+                            onNavigationBarModeChange(mode.value)
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConfigSectionTitle(text: String) {
+    Text(
+        text = text,
+        style = MiuixTheme.textStyles.title4,
+        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        fontWeight = FontWeight.Medium,
+        modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+    )
+}
+
+/** Sends gesture tuning params to system_server's gesture service. */
+private fun sendGestureConfig(
+    context: Context,
+    gain: Float,
+    invertX: Boolean,
+    invertY: Boolean
+) {
+    val i = Intent("top.mlyr.subscreen.GESTURE_CONFIG")
+    i.putExtra("gain", gain)
+    i.putExtra("invertX", invertX)
+    i.putExtra("invertY", invertY)
+    context.sendBroadcast(i)
+}
+
+/** Formats a GESTURE_EVENT broadcast into a log line. */
+private fun formatGestureLine(intent: Intent): String? {
+    val type = intent.getStringExtra("type") ?: return null
+    val timeText = SimpleDateFormat("HH:mm:ss.SSS", Locale.getDefault())
+        .format(Date(System.currentTimeMillis()))
+    return when (type) {
+        "DOWN", "UP", "MOVE" -> {
+            val x = intent.getFloatExtra("x", 0f)
+            val y = intent.getFloatExtra("y", 0f)
+            "$timeText $type (${x.toInt()}, ${y.toInt()})"
+        }
+        "GESTURE" -> {
+            val sx = intent.getFloatExtra("startX", 0f)
+            val sy = intent.getFloatExtra("startY", 0f)
+            val ex = intent.getFloatExtra("endX", 0f)
+            val ey = intent.getFloatExtra("endY", 0f)
+            val dur = intent.getLongExtra("dur", 0L)
+            val dx = intent.getFloatExtra("dx", 0f)
+            val dy = intent.getFloatExtra("dy", 0f)
+            "$timeText GESTURE start(${sx.toInt()}, ${sy.toInt()}) -> end(${ex.toInt()}, ${ey.toInt()}) dur=${dur}ms d=(${dx.toInt()}, ${dy.toInt()})"
+        }
+        else -> null
+    }
+}

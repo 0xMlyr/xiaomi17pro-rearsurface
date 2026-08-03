@@ -16,6 +16,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.util.Log;
 import android.view.Display;
 
 import androidx.startup.AppInitializer;
@@ -26,10 +27,15 @@ import top.mlyr.subscreen.service.overlaypage.Charging;
 
 public class SubScreenService extends Service {
 
+    private static final String TAG = "SubScreenService";
     private static final String CHANNEL_ID = "subdashboard";
     private static final int NOTIFY_ID = 1;
     private static final String PREFS_NAME = "subdashboard";
-    private static final String KEY_KEEPER_ENABLED = "keeper_enabled";
+    private static final String KEY_GESTURE_ENABLED = "gesture_enabled";
+    private static final String GESTURE_CHANNEL_ID = "subdashboard_gesture";
+    private static final int GESTURE_NOTIFY_ID = 2;
+    private static final String ACTION_GESTURE_STATE = "top.mlyr.subscreen.GESTURE_STATE_CHANGED";
+    private static int gestureNotifySeq = 0;
     private static HostPresentation presentation;
     private static SubScreenService instance;
 
@@ -119,6 +125,10 @@ public class SubScreenService extends Service {
         startForeground(NOTIFY_ID, buildNotification());
         keyguardManager = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
         initStateMachine();
+        // Restore persisted gesture state (survives process death / keeper pull-up).
+        // Silent when off so a plain restart doesn't pop a notification; when on,
+        // keep the status notification so the user always knows gesture mode is active.
+        restoreGestureState();
         // Startup launch animation (also fires on keeper pull-up).
         // 2s delay: let Rive + Presentation fully initialize to avoid a stuck frame.
         new Handler(Looper.getMainLooper()).postDelayed(() -> {
@@ -127,11 +137,9 @@ public class SubScreenService extends Service {
                         new top.mlyr.subscreen.service.overlaypage.Launch(), 3000L));
             }
         }, 2000);
-        if (getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getBoolean(KEY_KEEPER_ENABLED, false)) {
-            sendKeeperBinder();
-        } else {
-            sendKeeperUnregister();
-        }
+        // Binder keep-alive is always on: the back-screen service must stay resident,
+        // so the kernel-level death callback is registered unconditionally.
+        sendKeeperBinder();
         registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED), RECEIVER_EXPORTED);
         registerReceiver(userDoubleClickReceiver,
                 new IntentFilter("top.mlyr.subscreen.EVENT_USER_DOUBLE_CLICK"), RECEIVER_EXPORTED);
@@ -150,17 +158,110 @@ public class SubScreenService extends Service {
         sendBroadcast(i);
     }
 
-    private void sendKeeperUnregister() {
-        Intent i = new Intent("top.mlyr.subscreen.REGISTER_KEEPER");
-        i.putExtra("enable", false);
-        sendBroadcast(i);
-    }
-
     /** Tells system_server's hook whether to capture rear touch events. */
     private void sendGestureCaptureBroadcast(boolean enable) {
         Intent i = new Intent("top.mlyr.subscreen.GESTURE_CAPTURE");
         i.putExtra("enable", enable);
         sendBroadcast(i);
+    }
+
+    /**
+     * Single authority for the gesture toggle. Persists the state, applies it
+     * to the state machine + hook, updates the status notification, and
+     * announces the change so the Compose UI (if open) stays in sync.
+     * Called from the UI switch and from the notification quick-toggle.
+     */
+    private void applyGestureState(boolean on) {
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .edit().putBoolean(KEY_GESTURE_ENABLED, on).apply();
+        if (stateMachine != null) stateMachine.setGestureEnabled(on);
+        sendGestureCaptureBroadcast(on);
+        // The system_server hook receiver registers ~2s after PMS capture;
+        // re-send once so an early toggle isn't lost.
+        if (on) {
+            new Handler(Looper.getMainLooper())
+                    .postDelayed(() -> sendGestureCaptureBroadcast(true), 3000);
+        }
+        showGestureNotification(on);
+        sendGestureStateBroadcast(on);
+    }
+
+    /** Silent restore at service start; only notifies when gesture is still ON. */
+    private void restoreGestureState() {
+        boolean on = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .getBoolean(KEY_GESTURE_ENABLED, false);
+        if (stateMachine != null) stateMachine.setGestureEnabled(on);
+        sendGestureCaptureBroadcast(on);
+        if (on) {
+            new Handler(Looper.getMainLooper())
+                    .postDelayed(() -> sendGestureCaptureBroadcast(true), 3000);
+            showGestureNotification(true);
+            sendGestureStateBroadcast(true);
+        }
+    }
+
+    /**
+     * Status notification for gesture mode. When entering, pops a heads-up so
+     * the user glancing at the main screen notices (even if they double-tapped
+     * by accident). When leaving, shows an "开启手势" quick action; the same
+     * notification carries a "关闭手势" action while active.
+     */
+    private void showGestureNotification(boolean on) {
+        try {
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            if (nm == null) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                NotificationChannel ch = new NotificationChannel(GESTURE_CHANNEL_ID,
+                        "背屏手势", NotificationManager.IMPORTANCE_HIGH);
+                ch.setDescription("背屏手势模式状态与快捷开关");
+                nm.createNotificationChannel(ch);
+            }
+
+            Notification.Builder b = new Notification.Builder(this, GESTURE_CHANNEL_ID)
+                    .setSmallIcon(android.R.drawable.ic_menu_view)
+                    .setPriority(Notification.PRIORITY_HIGH)
+                    .setCategory(Notification.CATEGORY_STATUS)
+                    .setDefaults(Notification.DEFAULT_ALL)
+                    .setContentTitle(on ? "背屏手势已开启" : "背屏手势已关闭")
+                    .setContentText(on
+                            ? "双击背屏可退出手势模式"
+                            : "双击背屏可再次进入手势模式");
+
+            if (on) {
+                b.addAction(new Notification.Action.Builder(
+                        android.graphics.drawable.Icon.createWithResource(
+                                this, android.R.drawable.ic_menu_view),
+                        "关闭手势", gestureTogglePendingIntent(false)).build());
+            } else {
+                b.addAction(new Notification.Action.Builder(
+                        android.graphics.drawable.Icon.createWithResource(
+                                this, android.R.drawable.ic_menu_view),
+                        "开启手势", gestureTogglePendingIntent(true)).build());
+            }
+
+            // notify() on an already-posted id only updates silently — it never
+            // re-alerts as a heads-up. Use a fresh id each state change (and
+            // cancel the previous) so every entry/exit pops a floating banner.
+            int id = GESTURE_NOTIFY_ID + (++gestureNotifySeq);
+            if (gestureNotifySeq > 1) nm.cancel(id - 1);
+            nm.notify(id, b.build());
+        } catch (Throwable t) {
+            Log.w(TAG, "showGestureNotification failed: " + t.getMessage());
+        }
+    }
+
+    private PendingIntent gestureTogglePendingIntent(boolean on) {
+        Intent i = new Intent(this, SubScreenService.class);
+        i.putExtra("gesture", on);
+        return PendingIntent.getService(this, on ? 20 : 21, i,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    /** Broadcasts the current gesture state so MainActivity can sync its switch. */
+    private void sendGestureStateBroadcast(boolean on) {
+        try {
+            sendBroadcast(new Intent(ACTION_GESTURE_STATE).putExtra("enabled", on));
+        } catch (Throwable ignored) {}
     }
 
     private void initStateMachine() {
@@ -194,28 +295,13 @@ public class SubScreenService extends Service {
                 boolean on = intent.getBooleanExtra("keepAwake", true);
                 if (presentation != null) presentation.setKeepAwake(on);
             }
-            if (intent.hasExtra("keeper")) {
-                boolean on = intent.getBooleanExtra("keeper", false);
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                        .edit().putBoolean(KEY_KEEPER_ENABLED, on).apply();
-                if (on) {
-                    sendKeeperBinder();
-                } else {
-                    sendKeeperUnregister();
-                }
-            }
             if (intent.hasExtra("gesture")) {
-                boolean on = intent.getBooleanExtra("gesture", false);
-                if (stateMachine != null) stateMachine.setGestureEnabled(on);
-                sendGestureCaptureBroadcast(on);
-                // The system_server hook receiver registers ~2s after PMS capture;
-                // re-send once so an early toggle isn't lost.
-                if (on) {
-                    new Handler(Looper.getMainLooper())
-                            .postDelayed(() -> sendGestureCaptureBroadcast(true), 3000);
-                }
+                applyGestureState(intent.getBooleanExtra("gesture", false));
             }
         }
+        // The back-screen service must stay resident; keep-alive is always on.
+        // START_STICKY lets the system recreate it after a kill, and the Binder
+        // keeper (registered unconditionally in onCreate) covers the rest.
         return START_STICKY;
     }
 
