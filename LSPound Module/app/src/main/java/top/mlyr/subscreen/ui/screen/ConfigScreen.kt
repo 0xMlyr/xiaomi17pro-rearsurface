@@ -7,7 +7,12 @@ import android.os.Looper
 import android.os.Message
 import android.os.Messenger
 import android.provider.Settings
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,10 +27,13 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Warning
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.runtime.Composable
@@ -38,6 +46,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -84,6 +93,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.overlay.OverlayListPopup
+import top.yukonga.miuix.kmp.shapes.SmoothRoundedCornerShape
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.PressFeedbackType
@@ -150,7 +160,7 @@ fun ConfigScreen(
     var keepAwake by remember { mutableStateOf(prefsManager.getBoolean("keep_awake", false)) }
     var coverBlock by remember { mutableStateOf(prefsManager.getBoolean("cover_block", true)) }
     var gestureEnabled by remember { mutableStateOf(prefsManager.getBoolean("gesture_enabled", false)) }
-    var gestureGain by remember { mutableStateOf(prefsManager.getFloat("gesture_gain", 1.0f)) }
+    var gestureGain by remember { mutableStateOf(prefsManager.getFloat("gesture_gain", 2.5f)) }
     var gestureInvertX by remember { mutableStateOf(prefsManager.getBoolean("gesture_invert_x", false)) }
     var gestureInvertY by remember { mutableStateOf(prefsManager.getBoolean("gesture_invert_y", false)) }
 
@@ -280,7 +290,7 @@ fun ConfigScreen(
                 item {
                     ArtRevealItem(visible = true, delayMillis = 90) {
                         Card(modifier = Modifier.fillMaxWidth()) {
-                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                            Column(modifier = Modifier.padding(16.dp)) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -288,7 +298,8 @@ fun ConfigScreen(
                                     Icon(imageVector = AppIcons.BrightnessHigh, contentDescription = null)
                                     Text(
                                         text = context.getString(R.string.config_brightness_title),
-                                        style = MiuixTheme.textStyles.title3,
+                                        fontSize = 17.sp,
+                                        fontWeight = FontWeight.Medium,
                                     )
                                 }
                                 Spacer(modifier = Modifier.height(8.dp))
@@ -382,71 +393,17 @@ fun ConfigScreen(
                             modifier = Modifier.weight(1f),
                         ) {
                             Icon(imageVector = AppIcons.Power, contentDescription = null)
-                            Text(context.getString(R.string.config_to_sleep))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(context.getString(R.string.config_to_sleep), fontSize = 17.sp)
                         }
                         Button(
                             onClick = { SubScreenService.requestServiceOn() },
                             modifier = Modifier.weight(1f),
                         ) {
                             Icon(imageVector = AppIcons.LightMode, contentDescription = null)
-                            Text(context.getString(R.string.config_wake_up))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(context.getString(R.string.config_wake_up), fontSize = 17.sp)
                         }
-                    }
-                }
-            }
-
-            item {
-                ArtRevealItem(visible = true, delayMillis = 180) {
-                    ConfigSectionTitle(text = context.getString(R.string.config_group_other))
-                }
-            }
-
-            item {
-                ArtRevealItem(visible = true, delayMillis = 200) {
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        SuperCard(
-                            title = context.getString(R.string.config_theme_mode_title),
-                            summary = context.getString(R.string.config_theme_mode_desc),
-                            startAction = {
-                                Icon(imageVector = AppIcons.DarkMode, contentDescription = null)
-                            },
-                            onClick = { showThemePicker = true },
-                        )
-                    }
-                }
-            }
-
-            item {
-                ArtRevealItem(visible = true, delayMillis = 220) {
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        SuperCard(
-                            title = context.getString(R.string.config_navbar_mode_title),
-                            summary = context.getString(R.string.config_navbar_mode_desc),
-                            startAction = {
-                                Icon(imageVector = AppIcons.LightMode, contentDescription = null)
-                            },
-                            onClick = { showNavModePicker = true },
-                        )
-                    }
-                }
-            }
-
-            item {
-                ArtRevealItem(visible = true, delayMillis = 240) {
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        SuperCard(
-                            title = context.getString(R.string.config_official_subscreen_screenshot_title),
-                            summary = context.getString(R.string.config_official_subscreen_screenshot_desc),
-                            startAction = {
-                                Icon(imageVector = Icons.Rounded.Settings, contentDescription = null)
-                            },
-                            onClick = {
-                                val i = Intent("miui.intent.action.SCREENSHOT_REAR_SETTINGS")
-                                i.setPackage("com.miui.screenshot")
-                                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                context.startActivity(i)
-                            },
-                        )
                     }
                 }
             }
@@ -485,14 +442,39 @@ fun ConfigScreen(
 
             if (gestureEnabled) {
                 item {
+                    ArtRevealItem(visible = true, delayMillis = 210) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(SmoothRoundedCornerShape(12.dp))
+                                .background(Color(0xFF2A1215))
+                                .border(
+                                    width = 1.dp,
+                                    color = Color(0xFF8B3A3A),
+                                    shape = SmoothRoundedCornerShape(12.dp),
+                                )
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                        ) {
+                            Text(
+                                text = context.getString(R.string.config_gesture_tips),
+                                color = Color(0xFFE8C9C9),
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp,
+                            )
+                        }
+                    }
+                }
+
+                item {
                     ArtRevealItem(visible = true, delayMillis = 220) {
                         Card(modifier = Modifier.fillMaxWidth()) {
-                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                            Column(modifier = Modifier.padding(16.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(imageVector = AppIcons.SmartToy, contentDescription = null)
                                     Text(
                                         text = context.getString(R.string.config_gesture_gain_title),
-                                        style = MiuixTheme.textStyles.title3,
+                                        fontSize = 17.sp,
+                                        fontWeight = FontWeight.Medium,
                                         modifier = Modifier.padding(start = 12.dp),
                                     )
                                 }
@@ -510,7 +492,7 @@ fun ConfigScreen(
                                         prefsManager.putFloat("gesture_gain", gestureGain)
                                         sendGestureConfig(context, gestureGain, gestureInvertX, gestureInvertY)
                                     },
-                                    valueRange = 0.5f..3.0f,
+                                    valueRange = 0f..5f,
                                 )
                                 Text(
                                     text = String.format(Locale.US, "%.1f", gestureGain),
@@ -574,13 +556,63 @@ fun ConfigScreen(
             }
 
             item {
-                ArtRevealItem(visible = true, delayMillis = 300) {
-                    ConfigSectionTitle(text = context.getString(R.string.config_group_hook))
+                ArtRevealItem(visible = true, delayMillis = 180) {
+                    ConfigSectionTitle(text = context.getString(R.string.config_group_other))
                 }
             }
 
             item {
-                ArtRevealItem(visible = true, delayMillis = 320) {
+                ArtRevealItem(visible = true, delayMillis = 200) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        SuperCard(
+                            title = context.getString(R.string.config_official_subscreen_screenshot_title),
+                            summary = context.getString(R.string.config_official_subscreen_screenshot_desc),
+                            startAction = {
+                                Icon(imageVector = Icons.Rounded.Settings, contentDescription = null)
+                            },
+                            onClick = {
+                                val i = Intent("miui.intent.action.SCREENSHOT_REAR_SETTINGS")
+                                i.setPackage("com.miui.screenshot")
+                                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                context.startActivity(i)
+                            },
+                        )
+                    }
+                }
+            }
+
+            item {
+                ArtRevealItem(visible = true, delayMillis = 220) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        SuperCard(
+                            title = context.getString(R.string.config_theme_mode_title),
+                            summary = context.getString(R.string.config_theme_mode_desc),
+                            startAction = {
+                                Icon(imageVector = AppIcons.DarkMode, contentDescription = null)
+                            },
+                            onClick = { showThemePicker = true },
+                        )
+                    }
+                }
+            }
+
+            item {
+                ArtRevealItem(visible = true, delayMillis = 240) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        SuperCard(
+                            title = context.getString(R.string.config_navbar_mode_title),
+                            summary = context.getString(R.string.config_navbar_mode_desc),
+                            startAction = {
+                                Icon(imageVector = AppIcons.LightMode, contentDescription = null)
+                            },
+                            onClick = { showNavModePicker = true },
+                        )
+                    }
+                }
+            }
+
+            item {
+                ArtRevealItem(visible = true, delayMillis = 300) {
                     HookStatusCard(statuses = hookStatuses)
                 }
             }
@@ -644,7 +676,7 @@ fun ConfigScreen(
 private fun ConfigSectionTitle(text: String) {
     Text(
         text = text,
-        style = MiuixTheme.textStyles.title4,
+        fontSize = 14.sp,
         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
         fontWeight = FontWeight.Medium,
         modifier = Modifier.padding(start = 4.dp, top = 4.dp),
@@ -842,60 +874,95 @@ private fun querySecure(context: Context, name: String): String? {
 @Composable
 private fun HookStatusCard(statuses: List<HookStatusEntry>) {
     val context = LocalContext.current
+    var expanded by remember { mutableStateOf(false) }
     Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text(
-                text = context.getString(R.string.config_hook_status_title),
-                style = MiuixTheme.textStyles.title3,
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            if (statuses.isEmpty()) {
-                Text(
-                    text = context.getString(R.string.config_hook_status_empty),
-                    style = MiuixTheme.textStyles.body2,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow))
+                .clickable { expanded = !expanded },
+        ) {
+            // 标题行：收起时与普通卡片（BasicComponent 单标题）等高一致
+            Row(
+                modifier = Modifier.padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = AppIcons.Handshake,
+                    contentDescription = null,
                 )
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    statuses.forEach { e ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            // 左列吸收全部剩余宽度：长 tag 完整显示（超长才省略），reason 单独一行
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = e.tag,
-                                    fontSize = 11.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (e.reason.isNotEmpty()) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = context.getString(R.string.config_hook_status_title),
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MiuixTheme.colorScheme.onBackground,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    imageVector = if (expanded) {
+                        Icons.Rounded.KeyboardArrowUp
+                    } else {
+                        Icons.Rounded.KeyboardArrowDown
+                    },
+                    contentDescription = null,
+                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            if (expanded) {
+                if (statuses.isEmpty()) {
+                    Text(
+                        text = context.getString(R.string.config_hook_status_empty),
+                        style = MiuixTheme.textStyles.body2,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        statuses.forEach { e ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                // 左列吸收全部剩余宽度：长 tag 完整显示（超长才省略），reason 单独一行
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = e.reason,
-                                        fontSize = 10.sp,
+                                        text = e.tag,
+                                        fontSize = 11.sp,
                                         fontFamily = FontFamily.Monospace,
                                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                         maxLines = 1,
                                         softWrap = false,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                    if (e.reason.isNotEmpty()) {
+                                        Text(
+                                            text = e.reason,
+                                            fontSize = 10.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
+                                // 状态固定贴右缘
+                                Text(
+                                    text = when (e.state) {
+                                        HookStatus.STATE_OK -> "installed"
+                                        HookStatus.STATE_ERR -> "err"
+                                        HookStatus.STATE_RETRY -> "retrying"
+                                        HookStatus.STATE_PENDING -> "pending"
+                                        else -> e.state
+                                    },
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = hookStateColor(e.state),
+                                    modifier = Modifier.padding(start = 8.dp),
+                                )
                             }
-                            // 状态固定贴右缘
-                            Text(
-                                text = when (e.state) {
-                                    HookStatus.STATE_OK -> "installed"
-                                    HookStatus.STATE_ERR -> "err"
-                                    HookStatus.STATE_RETRY -> "retrying"
-                                    HookStatus.STATE_PENDING -> "pending"
-                                    else -> e.state
-                                },
-                                fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace,
-                                color = hookStateColor(e.state),
-                                modifier = Modifier.padding(start = 8.dp),
-                            )
                         }
                     }
                 }

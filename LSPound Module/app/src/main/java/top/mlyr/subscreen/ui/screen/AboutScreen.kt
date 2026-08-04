@@ -14,6 +14,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -632,6 +633,34 @@ private fun AboutRootContent(
                             }
                         }
                     }
+                }
+            }
+
+            item(key = "footer") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = "Copyright by MLYR 2026",
+                        fontSize = 11.sp,
+                        color = colorScheme.onSurfaceVariantSummary,
+                    )
+                    Text(
+                        text = "www.mlyr.top",
+                        fontSize = 11.sp,
+                        color = colorScheme.onSurfaceVariantSummary,
+                        modifier = Modifier
+                            .clip(SmoothRoundedCornerShape(4.dp))
+                            .clickable {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, "https://www.mlyr.top".toUri())
+                                )
+                            }
+                            .padding(4.dp),
+                    )
                 }
             }
         }

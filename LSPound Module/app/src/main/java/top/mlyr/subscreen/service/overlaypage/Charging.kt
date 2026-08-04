@@ -21,12 +21,20 @@ class Charging(private val batteryPct: Int) : OverlayPage("charging") {
             topMargin = (10 * context.resources.displayMetrics.density).toInt()
         }
 
-        // setRiveResource on a raw resource loads synchronously: on return the
-        // controller already has its file + active artboard set up, so the text
-        // listener can be registered right away — no polling for readiness needed.
-        val view = RiveAnimationView(context).apply {
-            setRiveResource(R.raw.charging, autoplay = true)
-            layoutParams = lp
+        val view: RiveAnimationView
+        try {
+            // setRiveResource on a raw resource loads synchronously: on return the
+            // controller already has its file + active artboard set up, so the text
+            // listener can be registered right away — no polling for readiness needed.
+            view = RiveAnimationView(context).apply {
+                setRiveResource(R.raw.charging, autoplay = true)
+                layoutParams = lp
+            }
+        } catch (_: Throwable) {
+            // A Rive load failure must never crash the service: createView runs on
+            // the main thread and the kernel keeper would restart the process only
+            // to crash again — an endless loop. Fall back to a plain empty frame.
+            return FrameLayout(context).apply { layoutParams = lp }
         }
 
         val batteryText = "$batteryPct%"

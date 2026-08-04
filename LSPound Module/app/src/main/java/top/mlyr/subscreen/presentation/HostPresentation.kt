@@ -3,16 +3,13 @@ package top.mlyr.subscreen.presentation
 import android.app.Presentation
 import android.content.Context
 import android.graphics.Color
-import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.hardware.display.DisplayManager
 import android.os.Bundle
 import android.view.Display
-import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
-import android.widget.TextView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -124,17 +121,8 @@ class HostPresentation(private val ctx: Context, private val rearDisplay: Displa
     }
 
     fun showGestureLayer() {
-        if (gestureLayer.childCount == 0) {
-            val tv = TextView(ctx).apply {
-                text = "GESTURE"
-                setTextColor(Color.WHITE)
-                textSize = 24f
-                gravity = Gravity.CENTER
-                setTypeface(null, Typeface.BOLD)
-            }
-            gestureLayer.addView(tv, FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-        }
+        // Pure black full screen: the gesture layer is intentionally invisible
+        // (visual equivalent of OFF) — only the digitizer stays active.
         gestureLayer.visibility = View.VISIBLE
     }
 
@@ -201,10 +189,23 @@ class HostPresentation(private val ctx: Context, private val rearDisplay: Displa
         }
     }
 
+    private var dismissed = false
+
     override fun dismiss() {
-        servicePageManager.getCurrentPage()?.onDetach()
-        dm.unregisterDisplayListener(displayListener)
-        lifecycleRegistry.currentState = Lifecycle.State.DESTROYED
-        super.dismiss()
+        if (dismissed) return
+        dismissed = true
+        // onCreate may not have completed (e.g. show() failed); guard the
+        // lateinit fields and make dismiss idempotent so onDestroy can never
+        // crash on a half-constructed Presentation.
+        if (this::servicePageManager.isInitialized) {
+            servicePageManager.getCurrentPage()?.onDetach()
+        }
+        if (this::dm.isInitialized) {
+            try { dm.unregisterDisplayListener(displayListener) } catch (_: Throwable) {}
+        }
+        try {
+            lifecycleRegistry.currentState = Lifecycle.State.DESTROYED
+        } catch (_: Throwable) {}
+        try { super.dismiss() } catch (_: Throwable) {}
     }
 }
