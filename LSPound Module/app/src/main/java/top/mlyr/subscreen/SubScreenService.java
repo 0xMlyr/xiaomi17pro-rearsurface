@@ -33,6 +33,7 @@ public class SubScreenService extends Service {
     private static final int NOTIFY_ID = 1;
     private static final String PREFS_NAME = "subdashboard";
     private static final String KEY_GESTURE_ENABLED = "gesture_enabled";
+    private static final String KEY_KEEP_AWAKE = "keep_awake";
     private static final String ACTION_GESTURE_STATE = "top.mlyr.subscreen.GESTURE_STATE_CHANGED";
     private static HostPresentation presentation;
     private static SubScreenService instance;
@@ -127,6 +128,9 @@ public class SubScreenService extends Service {
         // Silent when off so a plain restart doesn't pop a notification; when on,
         // keep the status notification so the user always knows gesture mode is active.
         restoreGestureState();
+        // Restore the user's keep-awake preference onto the new Presentation window
+        // (the flag itself lives on the window and is lost on recreation).
+        restoreKeepAwake();
         // Startup launch animation (also fires on keeper pull-up).
         // 2s delay: let Rive + Presentation fully initialize to avoid a stuck frame.
         new Handler(Looper.getMainLooper()).postDelayed(() -> {
@@ -208,6 +212,13 @@ public class SubScreenService extends Service {
         } catch (Throwable ignored) {}
     }
 
+    /** Silent restore of the user's keep-awake preference at service start. */
+    private void restoreKeepAwake() {
+        boolean on = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .getBoolean(KEY_KEEP_AWAKE, false);
+        if (presentation != null) presentation.setUserKeepAwake(on);
+    }
+
     /**
      * Business request: wake the rear display and show a service page
      * (default: home/Desktop page). Routed into the state machine as an
@@ -264,7 +275,12 @@ public class SubScreenService extends Service {
         if (intent != null) {
             if (intent.hasExtra("keepAwake")) {
                 boolean on = intent.getBooleanExtra("keepAwake", true);
-                if (presentation != null) presentation.setKeepAwake(on);
+                // User-controlled setting: persist it and apply it independently
+                // of the state machine's keep-awake demand (which the machine
+                // manages via setStateKeepAwake and must never clobber this).
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                        .edit().putBoolean(KEY_KEEP_AWAKE, on).apply();
+                if (presentation != null) presentation.setUserKeepAwake(on);
             }
             if (intent.hasExtra("gesture")) {
                 applyGestureState(intent.getBooleanExtra("gesture", false));

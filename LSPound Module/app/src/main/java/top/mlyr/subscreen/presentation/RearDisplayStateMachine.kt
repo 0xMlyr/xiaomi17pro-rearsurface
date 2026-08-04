@@ -104,9 +104,9 @@ class RearDisplayStateMachine(
         val wasGesture = oldState in gestureStates
         val isGesture = newState in gestureStates
         if (isGesture && !wasGesture) {
-            host.setKeepAwake(true)
+            host.setStateKeepAwake(true)
         } else if (!isGesture && wasGesture) {
-            host.setKeepAwake(false)
+            host.setStateKeepAwake(false)
         }
     }
 

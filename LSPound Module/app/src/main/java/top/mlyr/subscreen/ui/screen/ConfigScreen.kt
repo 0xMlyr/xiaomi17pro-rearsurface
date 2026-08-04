@@ -165,7 +165,7 @@ fun ConfigScreen(
     // 亮度相关状态
     var brightness by remember { mutableStateOf(0.5f) }
     var autoBrightness by remember { mutableStateOf(true) }
-    var keepAwake by remember { mutableStateOf(false) }
+    var keepAwake by remember { mutableStateOf(prefsManager.getBoolean("keep_awake", false)) }
     var coverBlock by remember { mutableStateOf(prefsManager.getBoolean("cover_block", true)) }
     var gestureEnabled by remember { mutableStateOf(prefsManager.getBoolean("gesture_enabled", false)) }
     var gestureGain by remember { mutableStateOf(prefsManager.getFloat("gesture_gain", 1.0f)) }

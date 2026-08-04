@@ -143,10 +143,41 @@ class HostPresentation(private val ctx: Context, private val rearDisplay: Displa
         gestureLayer.visibility = View.GONE
     }
 
-    fun setKeepAwake(on: Boolean) {
+    /** User's explicit keep-awake preference (persisted across restarts). */
+    private var userKeepAwake = false
+
+    /** State-machine keep-awake demand (gesture family). */
+    private var stateKeepAwake = false
+
+    /**
+     * User-controlled keep-awake (UI switch). Independent of the state
+     * machine's own demand — never clobbered by gesture-state transitions.
+     */
+    fun setUserKeepAwake(on: Boolean) {
+        if (userKeepAwake == on) return
+        userKeepAwake = on
+        applyKeepAwakeFlag()
+    }
+
+    /**
+     * State-machine keep-awake demand (FLAG_KEEP_SCREEN_ON while in the
+     * gesture family). Combined with the user setting via OR — leaving a
+     * gesture state only releases the state-machine demand, never the
+     * user's explicit setting.
+     */
+    fun setStateKeepAwake(on: Boolean) {
+        if (stateKeepAwake == on) return
+        stateKeepAwake = on
+        applyKeepAwakeFlag()
+    }
+
+    private fun applyKeepAwakeFlag() {
         val w = window ?: return
-        if (on) w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        else w.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (userKeepAwake || stateKeepAwake) {
+            w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            w.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
     }
 
     fun getRearDisplay(): Display = rearDisplay
