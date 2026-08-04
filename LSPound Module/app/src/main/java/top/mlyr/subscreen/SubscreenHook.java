@@ -178,6 +178,19 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                                     Log.i(TAG, "PMS captured via handleDualScreenCoverEvent");
                                     XposedBridge.log("SubscreenHook: PMS captured via handleDualScreenCoverEvent");
                                 }
+                                // Power-button sleep detection (W3): write the flag only when the
+                                // REAR display is actually turned off by a power-button press, so
+                                // the write is always paired with the subsequent handleDisplayOff
+                                // consumption. Writing on goToSleep(reason=4) alone left a stale
+                                // flag when the rear screen was already off (write without consume).
+                                if (param.args.length >= 4) {
+                                    boolean isOn = (boolean) param.args[0];
+                                    int groupId = (int) param.args[1];
+                                    int reason = (int) param.args[3];
+                                    if (!isOn && groupId == 1 && reason == 4) {
+                                        markPowerSleep();
+                                    }
+                                }
                             }
                         });
                 Log.i(TAG, "Hook installed: PMS.handleDualScreenCoverEvent");
@@ -232,29 +245,6 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                             }
                         });
                 Log.i(TAG, "Hook installed: wakeUpWithDisplayId (UserDoubleClick relay)");
-
-                // Detect power-button sleep: write flag so handleDisplayOff
-                // can distinguish deliberate key-press from timeout.
-                XposedHelpers.findAndHookMethod(binderSvc, "goToSleep",
-                        long.class, int.class, int.class,
-                        new XC_MethodHook() {
-                            @Override
-                            protected void afterHookedMethod(MethodHookParam param) {
-                                int reason = (int) param.args[1];
-                                if (reason == 4) {
-                                    try {
-                                        Class<?> at = Class.forName("android.app.ActivityThread");
-                                        Object atObj = at.getMethod("currentActivityThread").invoke(null);
-                                        android.content.Context sc = (android.content.Context)
-                                                at.getMethod("getSystemContext").invoke(atObj);
-                                        android.provider.Settings.Secure.putInt(
-                                                sc.getContentResolver(),
-                                                "subscreen_power_sleep", 1);
-                                    } catch (Throwable ignored) {}
-                                }
-                            }
-                        });
-                Log.i(TAG, "Hook installed: goToSleep (power-button detection)");
             } catch (Throwable t) {
                 Log.w(TAG, "Hook SKIP BinderService double-click relay: " + t.getMessage());
             }
@@ -1304,6 +1294,55 @@ public class SubscreenHook implements IXposedHookLoadPackage {
         } catch (Throwable ignored) {}
     }
 
+    /**
+     * Marks that the rear display was turned off by a power-button press, so
+     * RDSM.handleDisplayOff can distinguish it from a timeout (and avoid
+     * re-waking into GESTURE_MODE).
+     *
+     * Must ONLY touch Settings.Secure here: this callback runs while PMS.mLock
+     * is held (sleepPowerGroupLocked/wakePowerGroupLocked), and a sendBroadcast
+     * in that context can deadlock system_server (AMS lock <-> PMS lock). A
+     * SettingsProvider write does not depend on AMS/PMS locks and is safe.
+     *
+     * The app consumes the flag and asks this hook (via POWER_SLEEP_CONSUMED,
+     * received outside any PMS lock) to clear it, because the app itself
+     * cannot WRITE_SECURE_SETTINGS.
+     */
+    private static void markPowerSleep() {
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Object atObj = at.getMethod("currentActivityThread").invoke(null);
+            android.content.Context sc = (android.content.Context)
+                    at.getMethod("getSystemContext").invoke(atObj);
+            android.provider.Settings.Secure.putInt(
+                    sc.getContentResolver(),
+                    "subscreen_power_sleep", 1);
+            Log.i(TAG, "POWER_SLEEP: flag written (power-button rear screen off)");
+        } catch (Throwable t) {
+            Log.w(TAG, "POWER_SLEEP: flag write failed: " + t.getMessage());
+        }
+    }
+
+    /**
+     * Clears the power-button sleep flag. Called from the command receiver
+     * (outside any PMS lock) after the app consumed the flag — the app itself
+     * cannot WRITE_SECURE_SETTINGS.
+     */
+    private static void clearPowerSleepFlag() {
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Object atObj = at.getMethod("currentActivityThread").invoke(null);
+            android.content.Context sc = (android.content.Context)
+                    at.getMethod("getSystemContext").invoke(atObj);
+            android.provider.Settings.Secure.putInt(
+                    sc.getContentResolver(),
+                    "subscreen_power_sleep", 0);
+            Log.d(TAG, "POWER_SLEEP: flag cleared (consumed by app)");
+        } catch (Throwable t) {
+            Log.w(TAG, "POWER_SLEEP: flag clear failed: " + t.getMessage());
+        }
+    }
+
     private static void scheduleReceiver() {
         Log.i(TAG, "scheduleReceiver: called, receiverRegistered=" + receiverRegistered);
         if (receiverRegistered) {
@@ -1433,6 +1472,7 @@ public class SubscreenHook implements IXposedHookLoadPackage {
             filter.addAction("top.mlyr.subscreen.COVER_BLOCK");
             filter.addAction("top.mlyr.subscreen.GESTURE_CAPTURE");
             filter.addAction("top.mlyr.subscreen.GESTURE_CONFIG");
+            filter.addAction("top.mlyr.subscreen.POWER_SLEEP_CONSUMED");
 
             ctx.registerReceiver(new android.content.BroadcastReceiver() {
                 @Override
@@ -1519,6 +1559,10 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                     if ("top.mlyr.subscreen.STATE_SYNC".equals(action)) {
                         cachedState = intent.getStringExtra("state");
                         Log.d(TAG, "STATE_SYNC: cachedState=" + cachedState);
+                        return;
+                    }
+                    if ("top.mlyr.subscreen.POWER_SLEEP_CONSUMED".equals(action)) {
+                        clearPowerSleepFlag();
                         return;
                     }
                     if ("top.mlyr.subscreen.COVER_BLOCK".equals(action)) {

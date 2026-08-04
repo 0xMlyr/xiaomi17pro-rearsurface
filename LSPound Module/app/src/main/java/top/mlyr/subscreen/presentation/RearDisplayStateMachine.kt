@@ -400,12 +400,32 @@ class RearDisplayStateMachine(
     }
 
     private fun readPowerSleepFlag(): Boolean {
+        // The hook writes subscreen_power_sleep=1 while holding PMS.mLock, where
+        // it may only touch Settings.Secure (a broadcast there would deadlock
+        // system_server). We read it here via a real-time query (no in-process
+        // cache) and, because the app cannot WRITE_SECURE_SETTINGS, ask the hook
+        // to clear it via POWER_SLEEP_CONSUMED (delivered outside any PMS lock).
         return try {
-            val v = Settings.Secure.getInt(ctx.contentResolver, KEY_POWER_SLEEP, 0)
-            if (v != 0) {
-                Settings.Secure.putInt(ctx.contentResolver, KEY_POWER_SLEEP, 0)
-                true
-            } else false
+            val c = ctx.contentResolver.query(
+                Settings.Secure.CONTENT_URI,
+                arrayOf(Settings.Secure.VALUE),
+                "${Settings.Secure.NAME}=?",
+                arrayOf(KEY_POWER_SLEEP),
+                null
+            )
+            c?.use { c2 ->
+                if (c2.moveToFirst()
+                    && c2.getInt(c2.getColumnIndexOrThrow(Settings.Secure.VALUE)) != 0
+                ) {
+                    ctx.sendBroadcast(
+                        Intent("top.mlyr.subscreen.POWER_SLEEP_CONSUMED")
+                            .addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+                    )
+                    true
+                } else {
+                    false
+                }
+            } ?: false
         } catch (_: Throwable) { false }
     }
 
