@@ -2,6 +2,8 @@ package top.mlyr.subscreen;
 
 import android.util.Log;
 
+import java.util.List;
+
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -59,6 +61,14 @@ public class SubscreenHook implements IXposedHookLoadPackage {
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) throws Throwable {
+        // v9.2 exploration: hook the official Settings app home page to inspect
+        // the "妙想背屏" (subscreen) entry. Diagnostic only — dumps the header list.
+        if ("com.android.settings".equals(lpparam.packageName)) {
+            Log.i(TAG, "handleLoadPackage: entering com.android.settings (v9.2 hijack)");
+            installSettingsHomeHijack(lpparam.classLoader);
+            return;
+        }
+
         if (!"android".equals(lpparam.packageName)) {
             return;
         }
@@ -527,6 +537,156 @@ public class SubscreenHook implements IXposedHookLoadPackage {
             XposedBridge.log("[greeze] hook installed: GreezeManagerService.isRestrictReceiver");
         } catch (Throwable t) {
             XposedBridge.log("[greeze] isRestrictReceiver hook FAILED: "
+                    + t.getClass().getSimpleName() + " " + t.getMessage());
+        }
+    }
+
+    // ── v9.2: hijack the "妙想背屏" settings entry ────────────────
+    // Clicking the entry deep-links to ThemeManager via
+    //   Intent { act=miui.intent.action.rearscreen_setting pkg=com.android.thememanager }
+    // (verified on-device). Redirect that launch to our config screen by
+    // swapping the Intent at Activity.startActivity* in the settings process.
+
+    private static final String REARSCREEN_ACTION = "miui.intent.action.rearscreen_setting";
+    private static boolean rearscreenRedirectLogged = false;
+    private static final String SUBSCREEN_FRAGMENT =
+            "com.android.settings.subscreen.MiuiSubScreenSettings";
+    private static final String SUBSCREEN_NEW_TITLE = "背屏设置";
+    private static boolean rearscreenRenamedLogged = false;
+
+    private static void installSettingsHomeHijack(ClassLoader cl) {
+        retryHook("[v92]", cl, () -> {
+            // Rename the official entry: "妙想背屏" -> "背屏设置".
+            try {
+                Class<?> miuiSettings = XposedHelpers.findClass(
+                        "com.android.settings.MiuiSettings", cl);
+                XposedHelpers.findAndHookMethod(miuiSettings, "updateHeaderList",
+                        List.class, new XC_MethodHook() {
+                            @Override
+                            protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                                renameSubScreenHeader(param.args[0]);
+                            }
+                        });
+                XposedBridge.log("[v92] hooked MiuiSettings.updateHeaderList (rename)");
+            } catch (Throwable t) {
+                XposedBridge.log("[v92] updateHeaderList rename hook skip: " + t.getMessage());
+            }
+
+            // Redirect the deep-link launch to our config screen.
+            try {
+                XposedHelpers.findAndHookMethod(android.app.Activity.class,
+                        "startActivityForResult", android.content.Intent.class,
+                        int.class, android.os.Bundle.class, new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                                redirectRearScreenIntent(param);
+                            }
+                        });
+                XposedBridge.log("[v92] hooked Activity.startActivityForResult(Intent,int,Bundle)");
+            } catch (Throwable t) {
+                XposedBridge.log("[v92] startActivityForResult hook skip: " + t.getMessage());
+            }
+            try {
+                XposedHelpers.findAndHookMethod(android.app.Activity.class,
+                        "startActivity", android.content.Intent.class, new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                                redirectRearScreenIntent(param);
+                            }
+                        });
+                XposedBridge.log("[v92] hooked Activity.startActivity(Intent)");
+            } catch (Throwable t) {
+                XposedBridge.log("[v92] startActivity(Intent) hook skip: " + t.getMessage());
+            }
+            try {
+                XposedHelpers.findAndHookMethod(android.app.Activity.class,
+                        "startActivity", android.content.Intent.class,
+                        android.os.Bundle.class, new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                                redirectRearScreenIntent(param);
+                            }
+                        });
+                XposedBridge.log("[v92] hooked Activity.startActivity(Intent,Bundle)");
+            } catch (Throwable t) {
+                XposedBridge.log("[v92] startActivity(Intent,Bundle) hook skip: " + t.getMessage());
+            }
+        });
+    }
+
+    private static void redirectRearScreenIntent(XC_MethodHook.MethodHookParam param) {
+        try {
+            if (param.args == null || param.args.length < 1) return;
+            Object target = param.args[0];
+            if (!(target instanceof android.content.Intent)) return;
+            android.content.Intent i = (android.content.Intent) target;
+            if (!REARSCREEN_ACTION.equals(i.getAction())) return;
+
+            android.content.Intent redirect = new android.content.Intent();
+            redirect.setClassName("top.mlyr.subscreencenter",
+                    "top.mlyr.subscreen.MainActivity");
+            redirect.putExtra("open_tab", "config");
+            redirect.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+            param.args[0] = redirect;
+
+            if (!rearscreenRedirectLogged) {
+                rearscreenRedirectLogged = true;
+                XposedBridge.log("[v92] REDIRECTED miui.intent.action.rearscreen_setting"
+                        + " (pkg=" + i.getPackage() + ") -> our config screen");
+            }
+        } catch (Throwable t) {
+            XposedBridge.log("[v92] redirect failed: " + t.getClass().getSimpleName()
+                    + " " + t.getMessage());
+        }
+    }
+
+    /**
+     * Rename the official "妙想背屏" header to "背屏设置". The header's title
+     * is a resource id (titleRes), so we set the CharSequence `title` field
+     * (which takes precedence in the list adapter) and zero the resource id.
+     */
+    private static void renameSubScreenHeader(Object listObj) {
+        if (!(listObj instanceof List)) return;
+        for (Object h : (List<?>) listObj) {
+            if (h == null) continue;
+            try {
+                Object frag = XposedHelpers.getObjectField(h, "fragment");
+                if (!SUBSCREEN_FRAGMENT.equals(frag)) continue;
+                setInstanceField(h, "title", SUBSCREEN_NEW_TITLE);
+                setInstanceField(h, "titleRes", 0);
+                if (!rearscreenRenamedLogged) {
+                    rearscreenRenamedLogged = true;
+                    XposedBridge.log("[v92] RENAMED 妙想背屏 -> " + SUBSCREEN_NEW_TITLE
+                            + " (header id=" + XposedHelpers.getObjectField(h, "id") + ")");
+                }
+                return;
+            } catch (Throwable t) {
+                XposedBridge.log("[v92] rename failed on a header: "
+                        + t.getClass().getSimpleName() + " " + t.getMessage());
+            }
+        }
+    }
+
+    private static java.lang.reflect.Field findFieldRecursive(Class<?> clazz, String name)
+            throws NoSuchFieldException {
+        Class<?> c = clazz;
+        while (c != null && c != Object.class) {
+            try {
+                java.lang.reflect.Field f = c.getDeclaredField(name);
+                f.setAccessible(true);
+                return f;
+            } catch (NoSuchFieldException e) {
+                c = c.getSuperclass();
+            }
+        }
+        throw new NoSuchFieldException(name + " not found in " + clazz.getName());
+    }
+
+    private static void setInstanceField(Object obj, String name, Object value) {
+        try {
+            findFieldRecursive(obj.getClass(), name).set(obj, value);
+        } catch (Throwable t) {
+            XposedBridge.log("[v92] setInstanceField(" + name + ") failed: "
                     + t.getClass().getSimpleName() + " " + t.getMessage());
         }
     }

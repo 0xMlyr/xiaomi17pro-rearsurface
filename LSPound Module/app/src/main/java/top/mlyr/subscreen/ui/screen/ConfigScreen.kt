@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -251,42 +252,6 @@ fun ConfigScreen(
 
             item {
                 ArtRevealItem(visible = true, delayMillis = 0) {
-                    ConfigSectionTitle(text = context.getString(R.string.config_group_display))
-                }
-            }
-
-            item {
-                ArtRevealItem(visible = true, delayMillis = 40) {
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        SuperCard(
-                            title = context.getString(R.string.config_theme_mode_title),
-                            summary = context.getString(R.string.config_theme_mode_desc),
-                            startAction = {
-                                Icon(imageVector = AppIcons.DarkMode, contentDescription = null)
-                            },
-                            onClick = { showThemePicker = true },
-                        )
-                    }
-                }
-            }
-
-            item {
-                ArtRevealItem(visible = true, delayMillis = 60) {
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        SuperCard(
-                            title = context.getString(R.string.config_navbar_mode_title),
-                            summary = context.getString(R.string.config_navbar_mode_desc),
-                            startAction = {
-                                Icon(imageVector = AppIcons.LightMode, contentDescription = null)
-                            },
-                            onClick = { showNavModePicker = true },
-                        )
-                    }
-                }
-            }
-
-            item {
-                ArtRevealItem(visible = true, delayMillis = 40) {
                     ConfigSectionTitle(text = context.getString(R.string.config_group_rear_power))
                 }
             }
@@ -435,6 +400,62 @@ fun ConfigScreen(
                             Icon(imageVector = AppIcons.LightMode, contentDescription = null)
                             Text(context.getString(R.string.config_wake_up))
                         }
+                    }
+                }
+            }
+
+            item {
+                ArtRevealItem(visible = true, delayMillis = 180) {
+                    ConfigSectionTitle(text = context.getString(R.string.config_group_other))
+                }
+            }
+
+            item {
+                ArtRevealItem(visible = true, delayMillis = 200) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        SuperCard(
+                            title = context.getString(R.string.config_theme_mode_title),
+                            summary = context.getString(R.string.config_theme_mode_desc),
+                            startAction = {
+                                Icon(imageVector = AppIcons.DarkMode, contentDescription = null)
+                            },
+                            onClick = { showThemePicker = true },
+                        )
+                    }
+                }
+            }
+
+            item {
+                ArtRevealItem(visible = true, delayMillis = 220) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        SuperCard(
+                            title = context.getString(R.string.config_navbar_mode_title),
+                            summary = context.getString(R.string.config_navbar_mode_desc),
+                            startAction = {
+                                Icon(imageVector = AppIcons.LightMode, contentDescription = null)
+                            },
+                            onClick = { showNavModePicker = true },
+                        )
+                    }
+                }
+            }
+
+            item {
+                ArtRevealItem(visible = true, delayMillis = 240) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        SuperCard(
+                            title = context.getString(R.string.config_official_subscreen_screenshot_title),
+                            summary = context.getString(R.string.config_official_subscreen_screenshot_desc),
+                            startAction = {
+                                Icon(imageVector = Icons.Rounded.Settings, contentDescription = null)
+                            },
+                            onClick = {
+                                val i = Intent("miui.intent.action.SCREENSHOT_REAR_SETTINGS")
+                                i.setPackage("com.miui.screenshot")
+                                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                context.startActivity(i)
+                            },
+                        )
                     }
                 }
             }

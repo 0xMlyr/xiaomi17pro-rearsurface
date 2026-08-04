@@ -29,8 +29,8 @@
     <string name="home_update_unknown">未知</string>
 
     <!-- Config -->
-    <string name="config_group_display">显示</string>
     <string name="config_group_rear_power">背屏电源</string>
+    <string name="config_group_other">其它设置</string>
     <string name="config_group_gesture">背屏手势</string>
     <string name="config_group_protection">进程保护</string>
     <string name="config_group_debug">调试</string>
@@ -46,6 +46,8 @@
     <string name="config_keep_awake_desc">防止背屏超时自动熄灭</string>
     <string name="config_cover_block_title">禁用背屏保护</string>
     <string name="config_cover_block_desc">主屏锁定时阻止背屏保护遮罩</string>
+    <string name="config_official_subscreen_screenshot_title">背屏截屏（官方）</string>
+    <string name="config_official_subscreen_screenshot_desc">打开系统自带的背屏截屏设置页</string>
     <string name="config_gesture_title">背屏手势</string>
     <string name="config_gesture_desc">将背屏作为主屏触控板</string>
     <string name="config_gesture_gain_title">映射增益</string>

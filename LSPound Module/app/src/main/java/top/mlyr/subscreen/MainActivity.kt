@@ -53,6 +53,9 @@ class MainActivity : ComponentActivity() {
         startForegroundService(Intent(this, SubScreenService::class.java))
 
         val prefsManager = applicationContext.getPrefsManager()
+        // v9.2: launched from the hijacked "妙想背屏" settings entry → open config tab.
+        val launchTab = intent.getStringExtra("open_tab")
+            ?.takeIf { it in MainScreenOrder } ?: "home"
 
         setContent {
             var themeModeValue by remember {
@@ -71,7 +74,7 @@ class MainActivity : ComponentActivity() {
                     )
                 )
             }
-            var currentScreen by remember { mutableStateOf("home") }
+            var currentScreen by remember { mutableStateOf(launchTab) }
             var navBarVisible by remember { mutableStateOf(false) }
 
             LaunchedEffect(Unit) {

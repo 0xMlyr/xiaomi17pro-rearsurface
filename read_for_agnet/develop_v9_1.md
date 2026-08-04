@@ -141,3 +141,89 @@ adb shell "am force-stop top.mlyr.subscreencenter; am start -n top.mlyr.subscree
 - 设置页顶部：模块状态卡（模块工作正常 / 版本 1.0.0 (r42)）→ Root 警告卡 → "显示"分组
 - 关于页：设备信息卡（设备型号 / Android 16 / OS 版本）→ 模块信息卡（状态/模块版本/发布渠道/当前提交/最新提交）→ GitHub 卡，内容 x=91 全宽对齐，行距与设备信息卡一致
 - 主页：仅"背屏"标题占位，无内容
+
+---
+
+# v9.2 附加：官方设置"妙想背屏"入口劫持
+
+> 改动量小，不单独开 v9.2 文档，作为 v9.1 的追加章节记录。日期：2026-08-04。
+> 核心目标：官方设置首页的"妙想背屏"入口点击后路由至我们 APK 的配置界面。
+
+## 一、探索结论（关键逆向发现）
+
+通过 LSPosed 注入 `com.android.settings` 进程，Hook `MiuiSettings.updateHeaderList(List)` dump 首页全部 Header：
+
+- 妙想背屏 header：`id=2131430616`、`fragment="com.android.settings.subscreen.MiuiSubScreenSettings"`、`titleRes=2132094135`、`title=null`、`intent=null`
+- `MiuiSettings` 继承链：`miuix.appcompat.app.AppCompatActivity`（**非 AOSP PreferenceActivity**），因此 `onHeaderClick`/`switchToHeader` 标准路径不适用
+- **点击路径追踪**（Hook `Activity.startActivityForResult` + 官方 fragment 生命周期）：点击"妙想背屏"**不打开该 fragment**，而是启动
+  ```
+  Intent { act=miui.intent.action.rearscreen_setting pkg=com.android.thememanager }
+  ```
+  即官方入口是深链到 **ThemeManager（主题壁纸）** 的背屏设置页。因此 `header.intent` 字段劫持无效（点击分发按 header.id 走 MIUI 自有注册表，不读 Header 字段）。
+
+## 二、劫持实现（SubscreenHook.java → `installSettingsHomeHijack`）
+
+针对 `com.android.settings` 进程：
+
+1. **点击重定向**：Hook `Activity.startActivityForResult(Intent,int,Bundle)` / `startActivity(Intent)` / `startActivity(Intent,Bundle)` 三个入口，命中 `act=miui.intent.action.rearscreen_setting` 即把 `param.args[0]` 替换为：
+   ```
+   top.mlyr.subscreencenter/top.mlyr.subscreen.MainActivity  +  open_tab=config
+   ```
+2. **入口改名**：Hook `MiuiSettings.updateHeaderList(List)`，按 fragment 匹配妙想背屏 header，`title` 字段写入 "背屏设置"、`titleRes` 清零（AOSP 适配器优先取 `title` CharSequence，与 HyperCeiler 注入入口的显示模式一致）。
+
+**MainActivity.kt**：读 `open_tab` intent extra，为 `config` 时初始落在设置 tab。
+
+## 三、官方背屏截屏设置直达入口
+
+逆向 `com.android.thememanager` 的 `ScreenshotAssistantController`（设置项 key=`screenshot`）确认官方背屏截屏设置页属 `com.miui.screenshot`（截图 App）：
+
+```
+PersonalizeConstants.jk  = "com.miui.screenshot.ui.activity.RearScreenshotPreferenceActivity"
+PersonalizeConstants.mcp = "com.miui.screenshot"
+PersonalizeConstants.a9  = "miui.intent.action.SCREENSHOT_REAR_SETTINGS"
+```
+
+配置页新增"背屏截屏（官方）"卡片，启动方式选用 **action + setPackage**（比硬编码组件类名更抗 ROM 升级）：
+```
+Intent("miui.intent.action.SCREENSHOT_REAR_SETTINGS").setPackage("com.miui.screenshot")
+```
+两条启动路径（显式组件 / action）均已 `adb shell am start` 实机验证有效且效果一致。
+
+## 四、设置页布局调整（ConfigScreen.kt）
+
+- 移除"显示"分组（主题模式/导航栏样式迁出，`config_group_display` 字符串一并删除）
+- 新增"其它设置"分组（`config_group_other`），位于"背屏电源"之下，包含：主题模式 / 导航栏样式 / 背屏截屏（官方）
+- 背屏电源分组仅剩：自动亮度 / 亮度滑块 / 保持唤醒 / 禁用背屏保护 / ToSleep WakeUp
+- "官方妙想背屏设置"卡片已移除（原保留目的仅剩背屏截屏配置，现已有更直接的截屏入口）
+
+## 五、变更文件清单
+
+```
+LSPound Module/app/src/main/java/top/mlyr/subscreen/SubscreenHook.java    settings 进程劫持：startActivity* 重定向 + updateHeaderList 改名
+LSPound Module/app/src/main/java/top/mlyr/subscreen/MainActivity.kt      open_tab extra 支持（初始 tab = config）
+LSPound Module/app/src/main/java/top/mlyr/subscreen/ui/screen/ConfigScreen.kt  截屏入口卡 + 布局重组（删显示组/增其它设置组）
+LSPound Module/app/src/main/res/values/strings.xml                       新增 config_group_other / 截屏入口字符串，删除 config_group_display
+LSPound Module/app/src/main/res/values/arrays.xml                        xposed_scope 增加 com.android.settings
+```
+
+## 六、构建与部署
+
+```powershell
+$env:JAVA_HOME = "C:\Users\Ramitd\jdk-21"
+.\gradlew.bat installDebug --no-configuration-cache
+```
+
+- `SubscreenHook.java` 变更（新增 settings scope 进程注入）需**完全重启手机**
+- 纯 App 层变更（MainActivity/ConfigScreen）：`am force-stop` + `am start` 即可
+
+## 七、验证
+
+- 设置首页入口显示"背屏设置"（改名生效）
+- 点击该入口 → 跳转我们 APK 配置页（劫持生效）
+- 我们配置页 → "背屏截屏（官方）" → 打开截图 App 背屏截屏设置页
+- 日志 `[v92]`：`hooked Activity.startActivity*` ×3、`RENAMED 妙想背屏 -> 背屏设置`、`REDIRECTED ...` 各一次
+
+## 八、参考
+
+- HyperCeiler 的 settings 首页注入范式：`SystemSettingsB`（minSdk 36）/ `HyperCeilerSettings`（Hook `MiuiSettings.updateHeaderList` 注入自绘 header）——本项目劫持方式更简单，无需模块资源注入
+- 背屏亮度/设置相关逆向情报源：`thememanager_app_jadx_Brightness_control.md`（`PersonalizeConstants` 另有 `miui.intent.action.rearscreen_aod_setting`、`miui.intent.action.rearscreen_new_list` 等可复用深链）
