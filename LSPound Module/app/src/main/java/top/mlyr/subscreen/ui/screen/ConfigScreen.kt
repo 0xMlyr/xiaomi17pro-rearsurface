@@ -17,15 +17,20 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -39,6 +44,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -47,6 +53,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import top.mlyr.subscreen.AppProperties
 import top.mlyr.subscreen.SubScreenService
 import top.mlyr.subscreen.ui.components.card.SuperCard
 import top.mlyr.subscreen.ui.components.motion.ArtRevealItem
@@ -59,8 +68,10 @@ import top.mlyr.subscreen.ui.theme.rearAcrylicEffect
 import top.mlyr.subscreen.ui.theme.rearAcrylicSource
 import top.mlyr.subscreen.ui.theme.rememberAcrylicHazeState
 import top.mlyr.subscreen.ui.theme.rememberAcrylicHazeStyle
+import top.mlyr.subscreen.utils.RootHelper
 import top.mlyr.subscreencenter.R
 import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.ListPopupColumn
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
@@ -77,7 +88,26 @@ import top.yukonga.miuix.kmp.overlay.OverlayListPopup
 import top.yukonga.miuix.kmp.shapes.SmoothRoundedCornerShape
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
+import top.yukonga.miuix.kmp.utils.PressFeedbackType
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
+
+/**
+ * True when the module is active in system_server.
+ *
+ * The Xposed API is only injected into processes covered by a module scope (ours is
+ * `android` only), so Class.forName("de.robv.android.xposed.XposedBridge") always fails
+ * inside our own app process even when the module works. Instead we read the activation
+ * marker written into Settings.Secure by SubscreenHook when LSPosed loads the module.
+ */
+fun isModuleActivated(context: Context): Boolean {
+    return try {
+        android.provider.Settings.Secure.getInt(
+            context.contentResolver, "subscreen_module_active", 0
+        ) == 1
+    } catch (_: Throwable) {
+        false
+    }
+}
 
 @Composable
 fun ConfigScreen(
@@ -90,6 +120,22 @@ fun ConfigScreen(
     val hazeState = rememberAcrylicHazeState()
     val hazeStyle = rememberAcrylicHazeStyle()
     val prefsManager = remember { context.getPrefsManager() }
+
+    val isActivated = remember { isModuleActivated(context) }
+    var hasRootAccess by remember { mutableStateOf<Boolean?>(null) }
+
+    LaunchedEffect(Unit) {
+        hasRootAccess = withContext(Dispatchers.IO) {
+            RootHelper.hasRootAccess()
+        }
+    }
+
+    val statusTitle = if (isActivated) {
+        context.getString(R.string.home_status_working)
+    } else {
+        context.getString(R.string.home_status_inactive)
+    }
+    val showRootWarning = hasRootAccess == false
 
     val touchLog = remember { mutableStateListOf<String>() }
 
@@ -184,6 +230,25 @@ fun ConfigScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             overscrollEffect = null,
         ) {
+            item {
+                ArtRevealItem(visible = true, delayMillis = 0) {
+                    WorkingStatusCard(
+                        statusTitle = statusTitle,
+                        versionName = AppProperties.PROJECT_APP_VERSION_NAME,
+                        buildNumber = AppProperties.BUILD_NUMBER,
+                        activated = isActivated,
+                    )
+                }
+            }
+
+            if (showRootWarning) {
+                item {
+                    ArtRevealItem(visible = true, delayMillis = 40) {
+                        RootWarningCard()
+                    }
+                }
+            }
+
             item {
                 ArtRevealItem(visible = true, delayMillis = 0) {
                     ConfigSectionTitle(text = context.getString(R.string.config_group_display))
@@ -647,5 +712,135 @@ private fun formatGestureLine(intent: Intent): String? {
             "$timeText GESTURE start(${sx.toInt()}, ${sy.toInt()}) -> end(${ex.toInt()}, ${ey.toInt()}) dur=${dur}ms d=(${dx.toInt()}, ${dy.toInt()})"
         }
         else -> null
+    }
+}
+
+@Immutable
+private data class StatusCardPalette(
+    val container: Color,
+    val icon: Color,
+    val title: Color,
+    val summary: Color,
+)
+
+private fun customStatusCardPalette(
+    container: Color,
+    icon: Color,
+    title: Color,
+    summary: Color,
+): StatusCardPalette {
+    return StatusCardPalette(container, icon, title, summary)
+}
+
+@Composable
+private fun WorkingStatusCard(
+    statusTitle: String,
+    versionName: String,
+    buildNumber: Int,
+    activated: Boolean,
+) {
+    val palette = when {
+        !activated -> customStatusCardPalette(
+            container = Color(0xFFF8E2E2),
+            icon = Color(0xFFE06767),
+            title = Color(0xFF7A2A2A),
+            summary = Color(0xFF9A4D4D),
+        )
+
+        else -> customStatusCardPalette(
+            container = Color(0xFFDFFAE4),
+            icon = Color(0xFF36D167),
+            title = Color(0xFF1E5A31),
+            summary = Color(0xFF2C7D45),
+        )
+    }
+
+    val statusIcon = if (activated) Icons.Outlined.CheckCircle else Icons.Outlined.Warning
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(190.dp),
+        colors = CardDefaults.defaultColors(color = palette.container),
+        insideMargin = PaddingValues(14.dp),
+        pressFeedbackType = PressFeedbackType.Tilt,
+        showIndication = false,
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Icon(
+                imageVector = statusIcon,
+                contentDescription = null,
+                tint = palette.icon,
+                modifier = Modifier
+                    .size(198.dp)
+                    .align(Alignment.BottomEnd)
+                    .offset(x = 72.dp, y = 56.dp),
+            )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = statusTitle,
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.title,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = stringResource(
+                        R.string.home_working_version,
+                        versionName,
+                        buildNumber,
+                    ),
+                    style = MiuixTheme.textStyles.body2,
+                    color = palette.summary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RootWarningCard() {
+    val palette = customStatusCardPalette(
+        container = Color(0xFFFDE9E9),
+        icon = Color(0xFFD94B4B),
+        title = Color(0xFF8C1F1F),
+        summary = Color(0xFFA63737),
+    )
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(108.dp),
+        colors = CardDefaults.defaultColors(color = palette.container),
+        insideMargin = PaddingValues(14.dp),
+        pressFeedbackType = PressFeedbackType.Tilt,
+        showIndication = false,
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Icon(
+                imageVector = AppIcons.DoNotDisturb,
+                contentDescription = null,
+                tint = palette.icon,
+                modifier = Modifier
+                    .size(108.dp)
+                    .align(Alignment.BottomEnd)
+                    .offset(x = 50.dp, y = 42.dp),
+            )
+
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = stringResource(R.string.home_root_warning_title),
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.title,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = stringResource(R.string.home_root_warning_desc),
+                    style = MiuixTheme.textStyles.body2,
+                    color = palette.summary,
+                )
+            }
+        }
     }
 }

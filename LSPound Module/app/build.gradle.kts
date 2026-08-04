@@ -51,9 +51,14 @@ android {
     }
 
     buildTypes {
+        debug {
+            optimization {
+                enable = true
+            }
+        }
         release {
             optimization {
-                enable = false
+                enable = true
             }
         }
     }
@@ -72,7 +77,6 @@ dependencies {
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.foundation)
-    implementation(libs.compose.material3)
     implementation(libs.compose.material.icons.core)
     implementation(libs.compose.ui.tooling.preview)
     implementation(libs.activity.compose)
@@ -84,7 +88,6 @@ dependencies {
     implementation(libs.backdrop)
     implementation(libs.capsule)
     implementation(libs.okhttp)
-    implementation(libs.gson)
     implementation("app.rive:rive-android:9.13.2")
     implementation("androidx.startup:startup-runtime:1.1.1")
     debugImplementation(libs.compose.ui.tooling)

@@ -4,6 +4,20 @@
 # For more details, see
 #   https://d.android.com/r/tools/r8/keep-rules
 
+# ── LSPosed module entry point ─────────────────────────────────────────
+# Loaded by NAME from assets/xposed_init. R8 must not rename/remove it,
+# otherwise the module silently stops loading into system_server.
+-keep class top.mlyr.subscreen.SubscreenHook { *; }
+
+# ── Started by system_server via Intent.setClassName(...) string ──────
+# SubscreenHook.startApk() references this class by package+class string,
+# which R8 cannot see. Must keep the class (and its onStartCommand).
+-keep class top.mlyr.subscreen.SubScreenService { *; }
+
+# ── Referenced in AndroidManifest ──────────────────────────────────────
+# (R8 usually keeps manifest classes automatically; explicit for safety)
+-keep class top.mlyr.subscreen.MainActivity { *; }
+
 # If your project uses WebView with JS, uncomment the following
 # and specify the fully qualified class name to the JavaScript interface
 # class:

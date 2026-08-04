@@ -17,6 +17,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -65,10 +67,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import dev.chrisbanes.haze.HazeState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
 import top.mlyr.subscreen.AppProperties
 import top.mlyr.subscreen.ui.components.card.SuperCard
 import top.mlyr.subscreen.ui.components.motion.ArtStaggeredReveal
+import top.mlyr.subscreen.ui.icon.AppIcons
 import top.mlyr.subscreen.ui.theme.rearAcrylicEffect
 import top.mlyr.subscreen.ui.theme.rearAcrylicSource
 import top.mlyr.subscreen.ui.theme.rememberAcrylicHazeState
@@ -93,6 +103,7 @@ import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.blur.BlendColorEntry
 import top.yukonga.miuix.kmp.blur.BlurBlendMode
 import top.yukonga.miuix.kmp.blur.BlurColors
+import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
@@ -100,8 +111,10 @@ import top.yukonga.miuix.kmp.blur.textureBlur
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Link
 import top.yukonga.miuix.kmp.shapes.SmoothRoundedCornerShape
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
+import top.yukonga.miuix.kmp.utils.PressFeedbackType
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
 private val AboutPageHorizontalPadding = 12.dp
@@ -111,6 +124,35 @@ private val AboutDeviceInfoRowVerticalPadding = 8.dp
 private val AboutDeviceInfoHeaderBottomSpacing = 8.dp
 private val AboutCardSpacing = 8.dp
 private val AboutGradientFadeDistance = 389.dp
+
+// ── Module info & version-update cards (migrated from Home) ──────
+private val aboutUpdateHttpClient = OkHttpClient()
+
+private object AboutUpdateInfoCache {
+    val lock = Mutex()
+    var latestCommitHash: String? = null
+}
+
+private suspend fun fetchLatestCommitHashFromNetwork(): String? {
+    return withContext(Dispatchers.IO) {
+        runCatching {
+            val branchParts = AppProperties.GIT_BRANCH.split("/")
+            val owner = branchParts.getOrNull(0) ?: "0xMlyr"
+            val repo = branchParts.getOrNull(1) ?: "xiaomi17pro-subscreen-dashboard"
+            val branch = branchParts.getOrNull(2)?.takeIf { it.isNotBlank() && it != "unknown" }
+                ?: "main"
+            val request = Request.Builder()
+                .url("https://api.github.com/repos/$owner/$repo/commits/$branch")
+                .build()
+            val response = aboutUpdateHttpClient.newCall(request).execute()
+            if (response.isSuccessful) {
+                JSONObject(response.body.string()).optString("sha", "").take(7).ifBlank { null }
+            } else {
+                null
+            }
+        }.getOrNull()
+    }
+}
 
 private data class CreditEntry(
     val titleRes: Int,
@@ -255,6 +297,35 @@ private fun AboutRootContent(
     val visualTokens = rememberAboutVisualTokens()
 
     val backdrop = rememberLayerBackdrop()
+
+    var latestCommitHash by remember { mutableStateOf<String?>(null) }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        if (!AboutUpdateInfoCache.latestCommitHash.isNullOrBlank()) {
+            latestCommitHash = AboutUpdateInfoCache.latestCommitHash
+            return@LaunchedEffect
+        }
+        isCheckingUpdate = true
+        latestCommitHash = AboutUpdateInfoCache.lock.withLock {
+            if (AboutUpdateInfoCache.latestCommitHash.isNullOrBlank()) {
+                val fetchedHash = fetchLatestCommitHashFromNetwork()
+                if (!fetchedHash.isNullOrBlank()) {
+                    AboutUpdateInfoCache.latestCommitHash = fetchedHash
+                }
+            }
+            AboutUpdateInfoCache.latestCommitHash
+        }
+        isCheckingUpdate = false
+    }
+
+    val normalizedCurrentHash = AppProperties.GIT_HASH.take(7).lowercase()
+    val normalizedLatestHash = latestCommitHash?.take(7)?.lowercase()
+    val showUpdateWarning =
+        !isCheckingUpdate && !normalizedLatestHash.isNullOrBlank() &&
+            normalizedLatestHash != normalizedCurrentHash
+    val moduleVersion = "${AppProperties.PROJECT_APP_VERSION_NAME} (r${AppProperties.BUILD_NUMBER})"
+    val releaseChannel = AppProperties.BUILD_CHANNEL
 
     val scrollPadding = pageContentPadding(
         paddingValues,
@@ -479,6 +550,36 @@ private fun AboutRootContent(
                         animateEnter = animateEnter,
                     )
 
+                    AboutReveal(
+                        enabled = animateEnter,
+                        revealKey = "module_info_card",
+                        delayMillis = 18,
+                    ) {
+                        AboutModuleInfoCard(
+                            backdrop = backdrop,
+                            visualTokens = visualTokens,
+                            activated = isModuleActivated(context),
+                            moduleVersion = moduleVersion,
+                            releaseChannel = releaseChannel,
+                            currentHash = AppProperties.GIT_HASH,
+                            latestHash = latestCommitHash,
+                            checking = isCheckingUpdate,
+                        )
+                    }
+
+                    if (showUpdateWarning) {
+                        AboutReveal(
+                            enabled = animateEnter,
+                            revealKey = "update_warning_card",
+                            delayMillis = 54,
+                        ) {
+                            AboutUpdateWarningCard(
+                                currentHash = AppProperties.GIT_HASH.take(7),
+                                latestHash = latestCommitHash?.take(7).orEmpty(),
+                            )
+                        }
+                    }
+
                     Column(
                         verticalArrangement = Arrangement.spacedBy(AboutCardSpacing),
                     ) {
@@ -557,7 +658,6 @@ private fun AboutDeviceInfoCard(
             bottom = AboutDeviceInfoCardBottomPadding,
         )
         val deviceInfoRowPadding = PaddingValues(vertical = AboutDeviceInfoRowVerticalPadding)
-        val subscreenVer = DeviceConfigTools.getSubScreenVersion(context)
 
         Card(
             modifier = Modifier
@@ -598,7 +698,7 @@ private fun AboutDeviceInfoCard(
 
                 BasicComponent(
                     title = stringResource(R.string.android_version),
-                    summary = DeviceConfigTools.androidVersion,
+                    summary = "Android " + DeviceConfigTools.androidVersion,
                     insideMargin = deviceInfoRowPadding,
                 )
 
@@ -607,26 +707,6 @@ private fun AboutDeviceInfoCard(
                     summary = OSVersionTools.addVersionSuffix(context),
                     insideMargin = deviceInfoRowPadding,
                 )
-
-                BasicComponent(
-                    title = stringResource(R.string.module_version_label),
-                    summary = rememberVersionText(),
-                    insideMargin = deviceInfoRowPadding,
-                )
-
-                BasicComponent(
-                    title = stringResource(R.string.version_codename_label),
-                    summary = AppProperties.PROJECT_APP_VERSION_CODENAME,
-                    insideMargin = deviceInfoRowPadding,
-                )
-
-                if (subscreenVer != "UNKNOWN") {
-                    BasicComponent(
-                        title = stringResource(R.string.subsceen_version),
-                        summary = subscreenVer,
-                        insideMargin = deviceInfoRowPadding,
-                    )
-                }
             }
         }
     }
@@ -654,4 +734,154 @@ private fun AboutReveal(
 @Composable
 private fun rememberVersionText(): String {
     return AppProperties.fullVersion
+}
+
+/** Blur-style card wrapper matching the About page's textureBlur look. */
+@Composable
+private fun AboutBlurCard(
+    backdrop: LayerBackdrop,
+    visualTokens: AboutVisualTokens,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .textureBlur(
+                backdrop = backdrop,
+                shape = SmoothRoundedCornerShape(16.dp),
+                blurRadius = 60f,
+                noiseCoefficient = 0.001f,
+                colors = BlurColors(
+                    blendColors = visualTokens.cardBlendColors,
+                    brightness = 0f,
+                    contrast = 1f,
+                    saturation = 1f,
+                ),
+                enabled = true,
+            ),
+        colors = CardDefaults.defaultColors(
+            Color.Transparent,
+            Color.Transparent,
+        ),
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun AboutModuleInfoCard(
+    backdrop: LayerBackdrop,
+    visualTokens: AboutVisualTokens,
+    activated: Boolean,
+    moduleVersion: String,
+    releaseChannel: String,
+    currentHash: String,
+    latestHash: String?,
+    checking: Boolean,
+) {
+    val layoutDirection = LocalLayoutDirection.current
+    val cardPadding = PaddingValues(
+        start = BasicComponentDefaults.InsideMargin.calculateStartPadding(layoutDirection),
+        top = AboutDeviceInfoRowVerticalPadding,
+        end = BasicComponentDefaults.InsideMargin.calculateEndPadding(layoutDirection),
+        bottom = AboutDeviceInfoRowVerticalPadding,
+    )
+    val rowPadding = PaddingValues(vertical = AboutDeviceInfoRowVerticalPadding)
+    AboutBlurCard(
+        backdrop = backdrop,
+        visualTokens = visualTokens,
+    ) {
+        Column(modifier = Modifier.padding(cardPadding)) {
+            BasicComponent(
+                title = stringResource(R.string.status_card),
+                summary = if (activated) {
+                    stringResource(R.string.module_is_activated)
+                } else {
+                    stringResource(R.string.module_not_activated)
+                },
+                insideMargin = rowPadding,
+            )
+            BasicComponent(
+                title = stringResource(R.string.module_version_label),
+                summary = moduleVersion,
+                insideMargin = rowPadding,
+            )
+            BasicComponent(
+                title = stringResource(R.string.home_status_channel),
+                summary = releaseChannel,
+                insideMargin = rowPadding,
+            )
+            BasicComponent(
+                title = stringResource(R.string.home_update_current),
+                summary = currentHash,
+                insideMargin = rowPadding,
+            )
+            BasicComponent(
+                title = stringResource(R.string.home_update_latest),
+                summary = when {
+                    checking -> stringResource(R.string.home_update_checking)
+                    latestHash.isNullOrBlank() -> stringResource(R.string.home_update_unknown)
+                    else -> latestHash
+                },
+                insideMargin = rowPadding,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AboutUpdateWarningCard(
+    currentHash: String,
+    latestHash: String,
+) {
+    val context = LocalContext.current
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(108.dp),
+        colors = CardDefaults.defaultColors(color = Color(0xFFFFF3CD)),
+        insideMargin = PaddingValues(14.dp),
+        onClick = {
+            context.startActivity(
+                Intent(
+                    Intent.ACTION_VIEW,
+                    "https://github.com/0xMlyr/xiaomi17pro-subscreen-dashboard/releases"
+                        .toUri()
+                )
+            )
+        },
+        pressFeedbackType = PressFeedbackType.Tilt,
+        showIndication = false,
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Icon(
+                imageVector = AppIcons.Sync,
+                contentDescription = null,
+                tint = Color(0xFFE0A100),
+                modifier = Modifier
+                    .size(108.dp)
+                    .align(Alignment.BottomEnd)
+                    .offset(x = 50.dp, y = 44.dp),
+            )
+
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = stringResource(R.string.home_update_warning_title),
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFF7A5A00),
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = stringResource(
+                        R.string.home_update_warning_desc,
+                        currentHash,
+                        latestHash,
+                    ),
+                    style = MiuixTheme.textStyles.body2,
+                    color = Color(0xFF8A6B00),
+                )
+            }
+        }
+    }
 }
