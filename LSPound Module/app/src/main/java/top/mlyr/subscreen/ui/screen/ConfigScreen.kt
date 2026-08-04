@@ -1,4 +1,4 @@
-﻿package top.mlyr.subscreen.ui.screen
+package top.mlyr.subscreen.ui.screen
 
 import android.content.Context
 import android.content.Intent
@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
+import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,26 +23,21 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -49,16 +45,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import top.mlyr.subscreen.AppProperties
 import top.mlyr.subscreen.SubScreenService
+import top.mlyr.subscreen.hook.HookStatus
 import top.mlyr.subscreen.ui.components.card.SuperCard
 import top.mlyr.subscreen.ui.components.motion.ArtRevealItem
 import top.mlyr.subscreen.ui.config.ConfigKeys
@@ -87,7 +84,6 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.overlay.OverlayListPopup
-import top.yukonga.miuix.kmp.shapes.SmoothRoundedCornerShape
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.PressFeedbackType
@@ -99,7 +95,7 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
  * The Xposed API is only injected into processes covered by a module scope (ours is
  * `android` only), so Class.forName("de.robv.android.xposed.XposedBridge") always fails
  * inside our own app process even when the module works. Instead we read the activation
- * marker written into Settings.Secure by SubscreenHook when LSPosed loads the module.
+ * marker written into Settings.Secure by SystemServiceHook when LSPosed loads the module.
  */
 fun isModuleActivated(context: Context): Boolean {
     return try {
@@ -139,31 +135,16 @@ fun ConfigScreen(
     }
     val showRootWarning = hasRootAccess == false
 
-    val touchLog = remember { mutableStateListOf<String>() }
-
-    DisposableEffect(Unit) {
-        val receiver = object : android.content.BroadcastReceiver() {
-            override fun onReceive(ctx: android.content.Context, i: android.content.Intent) {
-                if (i.action == "top.mlyr.subscreen.GESTURE_EVENT") {
-                    val line = formatGestureLine(i) ?: return
-                    touchLog.add(0, line)
-                    while (touchLog.size > 128) touchLog.removeAt(touchLog.size - 1)
-                }
-                if (i.action == "top.mlyr.subscreen.GESTURE_STATE_CHANGED") {
-                    val enabled = i.getBooleanExtra("enabled", false)
-                    touchLog.add(0, if (enabled) "—— 手势已开启 ——" else "—— 手势已关闭 ——")
-                }
-            }
+    // Hook ע��״̬������ҳ�ײ���Ƭ����Դ��ÿ 5s ˢ�£�
+    var hookStatuses by remember { mutableStateOf<List<HookStatusEntry>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            hookStatuses = readHookStatus(context)
+            delay(5000)
         }
-        val f = android.content.IntentFilter().apply {
-            addAction("top.mlyr.subscreen.GESTURE_EVENT")
-            addAction("top.mlyr.subscreen.GESTURE_STATE_CHANGED")
-        }
-        context.registerReceiver(receiver, f, android.content.Context.RECEIVER_EXPORTED)
-        onDispose { context.unregisterReceiver(receiver) }
     }
 
-    // 亮度相关状态
+    // �������״̬
     var brightness by remember { mutableStateOf(0.5f) }
     var autoBrightness by remember { mutableStateOf(true) }
     var keepAwake by remember { mutableStateOf(prefsManager.getBoolean("keep_awake", false)) }
@@ -197,7 +178,7 @@ fun ConfigScreen(
     }
     val messenger = remember { Messenger(handler) }
 
-    // 同步初始状态到服务/Hook
+    // ͬ����ʼ״̬������/Hook
     LaunchedEffect(Unit) {
         val i = Intent("top.mlyr.subscreen.COVER_BLOCK")
         i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
@@ -590,54 +571,17 @@ fun ConfigScreen(
                     }
                 }
 
-                item {
-                    ArtRevealItem(visible = true, delayMillis = 280) {
-                        Card(modifier = Modifier.fillMaxWidth()) {
-                            Column(modifier = Modifier.padding(16.dp)) {
-                                Text(
-                                    text = context.getString(R.string.config_touch_log_title),
-                                    style = MiuixTheme.textStyles.title3,
-                                )
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(220.dp)
-                                        .clip(SmoothRoundedCornerShape(8.dp))
-                                        .background(Color(0xFF0A0A0A)),
-                                ) {
-                                    if (touchLog.isEmpty()) {
-                                        Text(
-                                            text = context.getString(R.string.config_touch_log_hint),
-                                            color = Color(0xFF757575),
-                                            fontSize = 12.sp,
-                                            fontFamily = FontFamily.Monospace,
-                                            modifier = Modifier.padding(8.dp),
-                                        )
-                                    } else {
-                                        Text(
-                                            text = touchLog.joinToString("\n") { it },
-                                            color = Color(0xFF00E676),
-                                            fontSize = 11.sp,
-                                            fontFamily = FontFamily.Monospace,
-                                            lineHeight = 14.sp,
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .padding(8.dp)
-                                                .verticalScroll(rememberScrollState())
-                                        )
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = context.getString(R.string.config_touch_log_retain_hint),
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                    fontSize = 11.sp,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                        }
-                    }
+            }
+
+            item {
+                ArtRevealItem(visible = true, delayMillis = 300) {
+                    ConfigSectionTitle(text = context.getString(R.string.config_group_hook))
+                }
+            }
+
+            item {
+                ArtRevealItem(visible = true, delayMillis = 320) {
+                    HookStatusCard(statuses = hookStatuses)
                 }
             }
         }
@@ -720,31 +664,6 @@ private fun sendGestureConfig(
     i.putExtra("invertX", invertX)
     i.putExtra("invertY", invertY)
     context.sendBroadcast(i)
-}
-
-/** Formats a GESTURE_EVENT broadcast into a log line. */
-private fun formatGestureLine(intent: Intent): String? {
-    val type = intent.getStringExtra("type") ?: return null
-    val timeText = SimpleDateFormat("HH:mm:ss.SSS", Locale.getDefault())
-        .format(Date(System.currentTimeMillis()))
-    return when (type) {
-        "DOWN", "UP", "MOVE" -> {
-            val x = intent.getFloatExtra("x", 0f)
-            val y = intent.getFloatExtra("y", 0f)
-            "$timeText $type (${x.toInt()}, ${y.toInt()})"
-        }
-        "GESTURE" -> {
-            val sx = intent.getFloatExtra("startX", 0f)
-            val sy = intent.getFloatExtra("startY", 0f)
-            val ex = intent.getFloatExtra("endX", 0f)
-            val ey = intent.getFloatExtra("endY", 0f)
-            val dur = intent.getLongExtra("dur", 0L)
-            val dx = intent.getFloatExtra("dx", 0f)
-            val dy = intent.getFloatExtra("dy", 0f)
-            "$timeText GESTURE start(${sx.toInt()}, ${sy.toInt()}) -> end(${ex.toInt()}, ${ey.toInt()}) dur=${dur}ms d=(${dx.toInt()}, ${dy.toInt()})"
-        }
-        else -> null
-    }
 }
 
 @Immutable
@@ -874,5 +793,122 @@ private fun RootWarningCard() {
                 )
             }
         }
+    }
+}
+
+// ���� Hook ״̬��Ƭ ��������������������������������������������������������������������������������������������������������
+
+private data class HookStatusEntry(
+    val tag: String,
+    val state: String,
+    val reason: String,
+)
+
+/** Reads + merges the hook-status stores written by the injected processes. */
+private fun readHookStatus(context: Context): List<HookStatusEntry> {
+    val merged = LinkedHashMap<String, HookStatusEntry>()
+    for (key in listOf(HookStatus.KEY_SYSTEM, HookStatus.KEY_SETTINGS)) {
+        val value = querySecure(context, key) ?: continue
+        for (row in HookStatus.parse(value)) {
+            if (row.size < 2) continue
+            merged[row[0]] = HookStatusEntry(row[0], row[1], if (row.size > 2) row[2] else "")
+        }
+    }
+    return merged.values.toList()
+}
+
+/** Cache-bypassing read of a Settings.Secure value (NameValueCache gotcha). */
+private fun querySecure(context: Context, name: String): String? {
+    return try {
+        val c = context.contentResolver.query(
+            Settings.Secure.CONTENT_URI,
+            arrayOf(Settings.Secure.VALUE),
+            "${Settings.Secure.NAME}=?",
+            arrayOf(name),
+            null
+        )
+        c?.use { cc ->
+            if (cc.moveToFirst()) {
+                cc.getString(cc.getColumnIndexOrThrow(Settings.Secure.VALUE))
+            } else {
+                null
+            }
+        }
+    } catch (_: Throwable) {
+        null
+    }
+}
+
+@Composable
+private fun HookStatusCard(statuses: List<HookStatusEntry>) {
+    val context = LocalContext.current
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = context.getString(R.string.config_hook_status_title),
+                style = MiuixTheme.textStyles.title3,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            if (statuses.isEmpty()) {
+                Text(
+                    text = context.getString(R.string.config_hook_status_empty),
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    statuses.forEach { e ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            // 左列吸收全部剩余宽度：长 tag 完整显示（超长才省略），reason 单独一行
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = e.tag,
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (e.reason.isNotEmpty()) {
+                                    Text(
+                                        text = e.reason,
+                                        fontSize = 10.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            // 状态固定贴右缘
+                            Text(
+                                text = when (e.state) {
+                                    HookStatus.STATE_OK -> "installed"
+                                    HookStatus.STATE_ERR -> "err"
+                                    HookStatus.STATE_RETRY -> "retrying"
+                                    HookStatus.STATE_PENDING -> "pending"
+                                    else -> e.state
+                                },
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = hookStateColor(e.state),
+                                modifier = Modifier.padding(start = 8.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun hookStateColor(state: String): Color {
+    return when (state) {
+        HookStatus.STATE_OK -> Color(0xFF36A05B)
+        HookStatus.STATE_ERR -> Color(0xFFD94B4B)
+        HookStatus.STATE_RETRY, HookStatus.STATE_PENDING -> Color(0xFFE0A100)
+        else -> Color(0xFF888888)
     }
 }

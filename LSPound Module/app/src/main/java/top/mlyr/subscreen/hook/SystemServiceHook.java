@@ -1,8 +1,6 @@
-package top.mlyr.subscreen;
+package top.mlyr.subscreen.hook;
 
 import android.util.Log;
-
-import java.util.List;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -10,9 +8,18 @@ import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
-public class SubscreenHook implements IXposedHookLoadPackage {
+/**
+ * LSPosed entry for system_server (android). Full rear-display control:
+ * window permission bypass, power (wake/sleep/brightness), double-tap relay,
+ * process keep-alive, Greeze exemption and the rear-touch gesture service.
+ *
+ * Every hook point is an independent, retryable unit ({@link HookUtil#retry}):
+ * a unit that cannot install on this ROM degrades only itself and never aborts
+ * the rest of the chain.
+ */
+public class SystemServiceHook implements IXposedHookLoadPackage {
 
-    private static final String TAG = "SubscreenHook";
+    private static final String TAG = "SystemServiceHook";
     private static ClassLoader sysCl;   // system_server classloader, set in handleLoadPackage
     private static Object cachedPms;
     private static volatile Object cachedBinderService; // PMS$BinderService ref (WAKE/SLEEP hot path)
@@ -26,12 +33,8 @@ public class SubscreenHook implements IXposedHookLoadPackage {
     private static final String TARGET_PKG = "top.mlyr.subscreencenter";
     private static volatile int greezeTargetUid = -1;
 
-    // ── Gesture capture (rear-screen touch observation) ────────────
+    // ── Gesture service gate ───────────────────────────────────────
     private static volatile boolean gestureCaptureEnabled = false;
-    private static volatile boolean gestureTracking = false;
-    private static float gestureStartX, gestureStartY;
-    private static long gestureStartTime;
-    private static long lastMoveSent;
 
     // ── Gesture service (rear swipe → main-screen scroll injection) ─
     private static final RearGestureInjector gestureInjector = new RearGestureInjector();
@@ -56,20 +59,12 @@ public class SubscreenHook implements IXposedHookLoadPackage {
     private static java.lang.reflect.Method cachedImsInject;
 
     static {
-        XposedBridge.log("SubscreenHook loaded successfully");
-        Log.i(TAG, "===== SubscreenHook static init =====");
+        XposedBridge.log("SystemServiceHook loaded successfully");
+        Log.i(TAG, "===== SystemServiceHook static init =====");
     }
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) throws Throwable {
-        // v9.2 exploration: hook the official Settings app home page to inspect
-        // the "妙想背屏" (subscreen) entry. Diagnostic only — dumps the header list.
-        if ("com.android.settings".equals(lpparam.packageName)) {
-            Log.i(TAG, "handleLoadPackage: entering com.android.settings (v9.2 hijack)");
-            installSettingsHomeHijack(lpparam.classLoader);
-            return;
-        }
-
         if (!"android".equals(lpparam.packageName)) {
             return;
         }
@@ -78,282 +73,315 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                 + (lpparam.classLoader != null ? lpparam.classLoader.toString() : "null"));
         sysCl = lpparam.classLoader;
 
+        // ── WMS window permission bypass ──────────────────────────
+        // Each unit resolves the vendor stub on its own and treats a missing
+        // vendor impl as retryable (the impl is lazily registered via
+        // MiuiStubRegistry, so it may appear a moment after boot). A failure
+        // here no longer aborts the rest of the hook chain.
+        HookUtil.retry(HookStatus.KEY_SYSTEM, "wms_add_window_begin", sysCl,
+                SystemServiceHook::installAddWindowBegin, 10);
+        HookUtil.retry(HookStatus.KEY_SYSTEM, "wms_has_permission", sysCl,
+                SystemServiceHook::installHasPermission, 10);
+
+        // ── PowerManagerService capture + power-button sleep flag ─
+        HookUtil.retry(HookStatus.KEY_SYSTEM, "pms_capture", sysCl,
+                SystemServiceHook::installPmsCapture);
+
+        // ── BinderService double-tap interception / relay ─────────
+        HookUtil.retry(HookStatus.KEY_SYSTEM, "doubletap_sleep", sysCl,
+                SystemServiceHook::installDoubleTapSleep);
+        HookUtil.retry(HookStatus.KEY_SYSTEM, "doubletap_wake", sysCl,
+                SystemServiceHook::installDoubleTapWake);
+
+        // ── Process lock (anti-standby-degradation) ────────────────
+        HookUtil.retry(HookStatus.KEY_SYSTEM, "proc_lock", sysCl,
+                SystemServiceHook::installProcessPolicyLock);
+
+        // ── Rear cover protection block ────────────────────────────
+        HookUtil.retry(HookStatus.KEY_SYSTEM, "cover_block", sysCl,
+                SystemServiceHook::installCoverBlock);
+
+        // ── procState / adj guard ──────────────────────────────────
+        HookUtil.retry(HookStatus.KEY_SYSTEM, "procstate", sysCl,
+                SystemServiceHook::installProcStateGuard);
+        HookUtil.retry(HookStatus.KEY_SYSTEM, "adj", sysCl,
+                SystemServiceHook::installAdjCap);
+
+        // ── Greeze freeze / broadcast-restriction exemption ───────
+        HookUtil.retry(HookStatus.KEY_SYSTEM, "greeze_freeze", sysCl,
+                SystemServiceHook::installGreezeFreeze);
+        HookUtil.retry(HookStatus.KEY_SYSTEM, "greeze_restrict", sysCl,
+                SystemServiceHook::installGreezeRestrict);
+
+        // ── Gesture service (capture + injection) ──────────────────
+        HookUtil.retry(HookStatus.KEY_SYSTEM, "gesture_capture", sysCl,
+                SystemServiceHook::installGestureCapture, 10);
+        HookUtil.retry(HookStatus.KEY_SYSTEM, "inject_probe", sysCl,
+                SystemServiceHook::installInjectProbe, 8);
+        ensureInjectHandler();
+
+        // Mark module active. Reaching here means LSPosed loaded this module into
+        // system_server (the definitive enabled signal). The app process can't detect
+        // this via Class.forName(XposedBridge) because LSPosed only injects the Xposed
+        // API into processes covered by a module scope (ours is android only).
         try {
-            Class<?> stubIface = XposedHelpers.findClass(
-                    "com.android.server.wm.WindowManagerServiceStub",
-                    lpparam.classLoader);
-
-            Object stubInstance;
-            try {
-                stubInstance = XposedHelpers.callStaticMethod(stubIface, "get");
-            } catch (Throwable t) {
-                stubInstance = XposedHelpers.getStaticObjectField(stubIface, "sInstance");
-            }
-            Class<?> implClass = stubInstance.getClass();
-
-            if (implClass == stubIface) {
-                Log.w(TAG, "WMS stub: no vendor impl found (implClass == stubIface)");
-                return;
-            }
-            Log.i(TAG, "WMS stub: vendor impl found: " + implClass.getName());
-
-            Class<?> layoutParamsClass = XposedHelpers.findClass(
-                    "android.view.WindowManager$LayoutParams",
-                    lpparam.classLoader);
-
-            try {
-                XposedHelpers.findAndHookMethod(implClass, "addWindowBegin",
-                        int.class, int.class, layoutParamsClass,
-                        new XC_MethodHook() {
-                            @Override
-                            protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
-                                if (param.args.length < 3) return;
-                                android.view.WindowManager.LayoutParams attrs =
-                                        (android.view.WindowManager.LayoutParams) param.args[2];
-                                int type = attrs.type;
-
-                                if (type != 2037) {
-                                    return;
-                                }
-
-                                int displayId = -1;
-                                try {
-                                    java.lang.reflect.Field f = attrs.getClass().getDeclaredField("mDisplayId");
-                                    f.setAccessible(true);
-                                    displayId = (int) f.get(attrs);
-                                } catch (Throwable ignored) {}
-
-                                if (displayId <= 0 || displayId == 1) {
-                                    param.setResult(false);
-                                }
-                            }
-                        });
-                Log.i(TAG, "Hook installed: addWindowBegin");
-            } catch (NoSuchMethodError e) {
-                Log.w(TAG, "Hook SKIP: addWindowBegin not found");
-            }
-
-            try {
-                XposedHelpers.findAndHookMethod(implClass, "hasPermission",
-                        String.class, int.class, int.class, int.class,
-                        new XC_MethodHook() {
-                            @Override
-                            protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
-                                if (param.args.length < 4) return;
-                                int type = (int) param.args[1];
-                                int displayId = (int) param.args[2];
-
-                                if (type != 2037 || displayId != 1) {
-                                    return;
-                                }
-                                String pkg = (String) param.args[0];
-                                if (!"top.mlyr.subscreencenter".equals(pkg)) {
-                                    return;
-                                }
-
-                                param.setResult(true);
-                            }
-                        });
-                Log.i(TAG, "Hook installed: hasPermission");
-            } catch (NoSuchMethodError e) {
-                Log.w(TAG, "Hook SKIP: hasPermission not found");
-            }
-
-            try {
-                Class<?> pmsClass = XposedHelpers.findClass(
-                        "com.android.server.power.PowerManagerService",
-                        lpparam.classLoader);
-                Log.i(TAG, "PMS class found: " + pmsClass.getName());
-
-                XposedHelpers.findAndHookMethod(pmsClass, "handleDualScreenCoverEvent",
-                        boolean.class, int.class, String.class, int.class,
-                        new XC_MethodHook() {
-                            @Override
-                            protected void afterHookedMethod(MethodHookParam param) {
-                                Log.i(TAG, "handleDualScreenCoverEvent triggered, cachedPms="
-                                        + (cachedPms != null ? "SET" : "NULL"));
-                                if (cachedPms == null) {
-                                    cachedPms = param.thisObject;
-                                    scheduleReceiver();
-                                    Log.i(TAG, "PMS captured via handleDualScreenCoverEvent");
-                                    XposedBridge.log("SubscreenHook: PMS captured via handleDualScreenCoverEvent");
-                                }
-                                // Power-button sleep detection (W3): write the flag only when the
-                                // REAR display is actually turned off by a power-button press, so
-                                // the write is always paired with the subsequent handleDisplayOff
-                                // consumption. Writing on goToSleep(reason=4) alone left a stale
-                                // flag when the rear screen was already off (write without consume).
-                                if (param.args.length >= 4) {
-                                    boolean isOn = (boolean) param.args[0];
-                                    int groupId = (int) param.args[1];
-                                    int reason = (int) param.args[3];
-                                    if (!isOn && groupId == 1 && reason == 4) {
-                                        markPowerSleep();
-                                    }
-                                }
-                            }
-                        });
-                Log.i(TAG, "Hook installed: PMS.handleDualScreenCoverEvent");
-            } catch (Throwable t) {
-                Log.e(TAG, "PMS hook FAILED: " + t.getClass().getSimpleName()
-                        + " " + t.getMessage());
-                XposedBridge.log("SubscreenHook: PMS init FAILED: " + t.getClass().getSimpleName());
-            }
-
-            // Hook BinderService — intercept system-initiated double-tap sleep & wake
-            // on Display #1. Block the system action and relay a UserDoubleClick event
-            // to the state machine. Our own power calls (reason=5) pass through.
-            try {
-                Class<?> binderSvc = XposedHelpers.findClass(
-                        "com.android.server.power.PowerManagerService$BinderService",
-                        lpparam.classLoader);
-
-                // Intercept system-initiated SLEEP (double-tap on sub-screen → goToSleep).
-                // Block for ALL active states; the state machine decides the next move.
-                XposedHelpers.findAndHookMethod(binderSvc, "goToSleepWithDisplayId",
-                        int.class, long.class, int.class, int.class,
-                        new XC_MethodHook() {
-                            @Override
-                            protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
-                                if (param.args.length != 4) return;
-                                int displayId = (int) param.args[0];
-                                int reason = (int) param.args[2];
-                                if (displayId == 1 && reason == 6) {
-                                    if (!"OFF".equals(cachedState)) {
-                                        param.setResult(null);
-                                    }
-                                    relayUserDoubleClick();
-                                }
-                            }
-                        });
-                Log.i(TAG, "Hook installed: goToSleepWithDisplayId (UserDoubleClick relay)");
-
-                // Intercept system-initiated WAKE (double-tap when screen is OFF).
-                XposedHelpers.findAndHookMethod(binderSvc, "wakeUpWithDisplayId",
-                        long.class, int.class, String.class, String.class, int.class,
-                        new XC_MethodHook() {
-                            @Override
-                            protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
-                                if (param.args.length != 5) return;
-                                int displayId = (int) param.args[4];
-                                int reason = (int) param.args[1];
-                                if (displayId == 1 && reason == 6) {
-                                    if ("OFF".equals(cachedState)) {
-                                        relayUserDoubleClick();
-                                    }
-                                }
-                            }
-                        });
-                Log.i(TAG, "Hook installed: wakeUpWithDisplayId (UserDoubleClick relay)");
-            } catch (Throwable t) {
-                Log.w(TAG, "Hook SKIP BinderService double-click relay: " + t.getMessage());
-            }
-
-            // Lock our app process via MIUI's ProcessPolicy to prevent
-            // standby-bucket degradation when the main screen is off.
-            try {
-                Class<?> ppClass = XposedHelpers.findClass(
-                        "com.android.server.am.ProcessPolicy",
-                        lpparam.classLoader);
-                XposedHelpers.findAndHookMethod(ppClass, "systemReady",
-                        android.content.Context.class,
-                        new XC_MethodHook() {
-                            @Override
-                            protected void afterHookedMethod(MethodHookParam param) throws Throwable {
-                                try {
-                                    XposedHelpers.callMethod(param.thisObject,
-                                            "updateApplicationLockedState",
-                                            "top.mlyr.subscreencenter", -100, true);
-                                    Object list = XposedHelpers.callMethod(param.thisObject,
-                                            "getLockedApplication", -100);
-                                    XposedBridge.log(
-                                            "[whitelist] process locked. lockedApps=" + list);
-                                } catch (Throwable ignored) {}
-                            }
-                        });
-                XposedBridge.log("[whitelist] hook installed: ProcessPolicy.systemReady");
-            } catch (Throwable t) {
-                XposedBridge.log("[whitelist] hook FAILED: " + t.getMessage());
-            }
-
-            // ── Disable rear screen cover (back screen protection) ──────────
-            try {
-                try {
-                    Class<?> atClass = Class.forName("android.app.ActivityThread");
-                    Object atObj = atClass.getMethod("currentActivityThread").invoke(null);
-                    android.content.Context sysCtx = (android.content.Context)
-                            atClass.getMethod("getSystemContext").invoke(atObj);
-                    coverBlocked = android.provider.Settings.Secure.getInt(
-                            sysCtx.getContentResolver(), "subscreen_cover_block", 1) == 1;
-                    Log.i(TAG, "COVER: initial value read, coverBlocked=" + coverBlocked);
-                } catch (Throwable t) {
-                    coverBlocked = true;
-                    Log.w(TAG, "COVER: failed to read initial, defaulting true");
-                }
-
-                Class<?> dscm = XposedHelpers.findClass(
-                        "com.android.server.power.DualScreenCoverManager",
-                        lpparam.classLoader);
-                XposedHelpers.findAndHookMethod(dscm, "showCoverView",
-                        int.class,
-                        new XC_MethodHook() {
-                            @Override
-                            protected void beforeHookedMethod(MethodHookParam param) {
-                                int displayId = (int) param.args[0];
-                                if (displayId == 1 && coverBlocked) {
-                                    param.setResult(null);
-                                    Log.d(TAG, "COVER: blocked showCoverView on display 1");
-                                }
-                            }
-                        });
-                Log.i(TAG, "Hook installed: DSCM.showCoverView");
-            } catch (Throwable t) {
-                Log.w(TAG, "Hook SKIP showCoverView: " + t.getMessage());
-            }
-
-            // ── procState / adj guard ─────────────────────────────────────
-            // Force our process to FOREGROUND_SERVICE so broadcasts are delivered
-            // immediately (not batched) and cgroup placement stays front-of-house.
-            // Hooks are scoped to our package only; non-matching calls cost a
-            // reference comparison (no reflection, no allocation).
-            installProcessStateGuard(lpparam.classLoader);
-            installGreezeExemptHooks(lpparam.classLoader);
-            installGestureCaptureHook(lpparam.classLoader);
-            installScrollInjectionHook(lpparam.classLoader);
-            ensureInjectHandler();
-
-            // Mark module active. Reaching here means LSPosed loaded this module into
-            // system_server (the definitive enabled signal). The app process can't detect
-            // this via Class.forName(XposedBridge) because LSPosed only injects the Xposed
-            // API into processes covered by a module scope (ours is android only).
-            try {
-                Class<?> at = Class.forName("android.app.ActivityThread");
-                Object atObj = at.getMethod("currentActivityThread").invoke(null);
-                android.content.Context sc = (android.content.Context)
-                        at.getMethod("getSystemContext").invoke(atObj);
+            android.content.Context sc = HookUtil.getSystemContext();
+            if (sc != null) {
                 android.provider.Settings.Secure.putInt(
                         sc.getContentResolver(), "subscreen_module_active", 1);
                 Log.i(TAG, "ACTIVE: module activation marker written (handleLoadPackage)");
-                XposedBridge.log("SubscreenHook: module active marker written (handleLoadPackage)");
-            } catch (Throwable t) {
-                Log.w(TAG, "ACTIVE: marker write failed in handleLoadPackage: " + t.getMessage());
+                XposedBridge.log("SystemServiceHook: module active marker written (handleLoadPackage)");
             }
-
-            Log.i(TAG, "handleLoadPackage: ALL HOOKS DONE. cachedPms="
-                    + (cachedPms != null ? "SET" : "NULL")
-                    + " receiverRegistered=" + receiverRegistered);
-
-            // Boot pull-up disabled due to crash loop risk
-            // try {
-            //     Class<?> at = Class.forName("android.app.ActivityThread");
-            //     ...
-            // } catch (Throwable t) { ... }
-
         } catch (Throwable t) {
-            Log.e(TAG, "handleLoadPackage OUTER FAILED: " + t.getClass().getSimpleName()
-                    + " " + t.getMessage());
+            Log.w(TAG, "ACTIVE: marker write failed in handleLoadPackage: " + t.getMessage());
         }
+
+        Log.i(TAG, "handleLoadPackage: ALL HOOKS DONE. cachedPms="
+                + (cachedPms != null ? "SET" : "NULL")
+                + " receiverRegistered=" + receiverRegistered);
+
+        // Boot pull-up disabled due to crash loop risk
+        // try {
+        //     Class<?> at = Class.forName("android.app.ActivityThread");
+        //     Object atObj = at.getMethod("currentActivityThread").invoke(null);
+        //     android.content.Context sc = (android.content.Context)
+        //             at.getMethod("getSystemContext").invoke(atObj);
+        //     new android.os.Handler(android.os.Looper.getMainLooper())
+        //             .postDelayed(() -> startApk(sc), 5000);
+        // } catch (Throwable t) { ... }
     }
+
+    // ── WMS window permission bypass ─────────────────────────────────
+
+    /**
+     * Resolve the Xiaomi WindowManagerServiceStub vendor implementation.
+     *
+     * @throws HookUtil.NotReadyException when only the default proxy is available
+     *         (implClass == stubIface) — the vendor impl may register later.
+     */
+    private static Object resolveWmsStub() {
+        Class<?> stubIface = XposedHelpers.findClass(
+                "com.android.server.wm.WindowManagerServiceStub", sysCl);
+
+        Object stubInstance;
+        try {
+            stubInstance = XposedHelpers.callStaticMethod(stubIface, "get");
+        } catch (Throwable t) {
+            stubInstance = XposedHelpers.getStaticObjectField(stubIface, "sInstance");
+        }
+        Class<?> implClass = stubInstance.getClass();
+        if (implClass == stubIface) {
+            throw new HookUtil.NotReadyException(
+                    "WMS stub: no vendor impl yet (implClass == stubIface)");
+        }
+        return stubInstance;
+    }
+
+    private static void installAddWindowBegin() {
+        Object stubInstance = resolveWmsStub();
+        Class<?> implClass = stubInstance.getClass();
+        Class<?> layoutParamsClass = XposedHelpers.findClass(
+                "android.view.WindowManager$LayoutParams", sysCl);
+
+        XposedHelpers.findAndHookMethod(implClass, "addWindowBegin",
+                int.class, int.class, layoutParamsClass,
+                new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                        if (param.args.length < 3) return;
+                        android.view.WindowManager.LayoutParams attrs =
+                                (android.view.WindowManager.LayoutParams) param.args[2];
+                        int type = attrs.type;
+
+                        if (type != 2037) {
+                            return;
+                        }
+
+                        int displayId = -1;
+                        try {
+                            java.lang.reflect.Field f = attrs.getClass().getDeclaredField("mDisplayId");
+                            f.setAccessible(true);
+                            displayId = (int) f.get(attrs);
+                        } catch (Throwable ignored) {}
+
+                        if (displayId <= 0 || displayId == 1) {
+                            param.setResult(false);
+                        }
+                    }
+                });
+    }
+
+    private static void installHasPermission() {
+        Object stubInstance = resolveWmsStub();
+        Class<?> implClass = stubInstance.getClass();
+
+        XposedHelpers.findAndHookMethod(implClass, "hasPermission",
+                String.class, int.class, int.class, int.class,
+                new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                        if (param.args.length < 4) return;
+                        int type = (int) param.args[1];
+                        int displayId = (int) param.args[2];
+
+                        if (type != 2037 || displayId != 1) {
+                            return;
+                        }
+                        String pkg = (String) param.args[0];
+                        if (!TARGET_PKG.equals(pkg)) {
+                            return;
+                        }
+
+                        param.setResult(true);
+                    }
+                });
+    }
+
+    // ── PMS capture + power-button sleep flag ─────────────────────────
+
+    private static void installPmsCapture() {
+        Class<?> pmsClass = XposedHelpers.findClass(
+                "com.android.server.power.PowerManagerService", sysCl);
+        Log.i(TAG, "PMS class found: " + pmsClass.getName());
+
+        XposedHelpers.findAndHookMethod(pmsClass, "handleDualScreenCoverEvent",
+                boolean.class, int.class, String.class, int.class,
+                new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        Log.i(TAG, "handleDualScreenCoverEvent triggered, cachedPms="
+                                + (cachedPms != null ? "SET" : "NULL"));
+                        if (cachedPms == null) {
+                            cachedPms = param.thisObject;
+                            scheduleReceiver();
+                            Log.i(TAG, "PMS captured via handleDualScreenCoverEvent");
+                            XposedBridge.log("SystemServiceHook: PMS captured via handleDualScreenCoverEvent");
+                        }
+                        // Power-button sleep detection (W3): write the flag only when the
+                        // REAR display is actually turned off by a power-button press, so
+                        // the write is always paired with the subsequent handleDisplayOff
+                        // consumption. Writing on goToSleep(reason=4) alone left a stale
+                        // flag when the rear screen was already off (write without consume).
+                        if (param.args.length >= 4) {
+                            boolean isOn = (boolean) param.args[0];
+                            int groupId = (int) param.args[1];
+                            int reason = (int) param.args[3];
+                            if (!isOn && groupId == 1 && reason == 4) {
+                                markPowerSleep();
+                            }
+                        }
+                    }
+                });
+    }
+
+    // ── BinderService double-tap interception / relay ─────────────────
+
+    private static void installDoubleTapSleep() {
+        Class<?> binderSvc = XposedHelpers.findClass(
+                "com.android.server.power.PowerManagerService$BinderService", sysCl);
+
+        // Intercept system-initiated SLEEP (double-tap on sub-screen → goToSleep).
+        // Block for ALL active states; the state machine decides the next move.
+        XposedHelpers.findAndHookMethod(binderSvc, "goToSleepWithDisplayId",
+                int.class, long.class, int.class, int.class,
+                new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                        if (param.args.length != 4) return;
+                        int displayId = (int) param.args[0];
+                        int reason = (int) param.args[2];
+                        if (displayId == 1 && reason == 6) {
+                            if (!"OFF".equals(cachedState)) {
+                                param.setResult(null);
+                            }
+                            relayUserDoubleClick();
+                        }
+                    }
+                });
+    }
+
+    private static void installDoubleTapWake() {
+        Class<?> binderSvc = XposedHelpers.findClass(
+                "com.android.server.power.PowerManagerService$BinderService", sysCl);
+
+        // Intercept system-initiated WAKE (double-tap when screen is OFF).
+        XposedHelpers.findAndHookMethod(binderSvc, "wakeUpWithDisplayId",
+                long.class, int.class, String.class, String.class, int.class,
+                new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                        if (param.args.length != 5) return;
+                        int displayId = (int) param.args[4];
+                        int reason = (int) param.args[1];
+                        if (displayId == 1 && reason == 6) {
+                            if ("OFF".equals(cachedState)) {
+                                relayUserDoubleClick();
+                            }
+                        }
+                    }
+                });
+    }
+
+    // ── Process lock (anti-standby-degradation) ───────────────────────
+
+    private static void installProcessPolicyLock() {
+        // Lock our app process via MIUI's ProcessPolicy to prevent
+        // standby-bucket degradation when the main screen is off.
+        Class<?> ppClass = XposedHelpers.findClass(
+                "com.android.server.am.ProcessPolicy", sysCl);
+        XposedHelpers.findAndHookMethod(ppClass, "systemReady",
+                android.content.Context.class,
+                new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                        try {
+                            XposedHelpers.callMethod(param.thisObject,
+                                    "updateApplicationLockedState",
+                                    TARGET_PKG, -100, true);
+                            Object list = XposedHelpers.callMethod(param.thisObject,
+                                    "getLockedApplication", -100);
+                            XposedBridge.log(
+                                    "[whitelist] process locked. lockedApps=" + list);
+                        } catch (Throwable ignored) {}
+                    }
+                });
+    }
+
+    // ── Rear cover protection block ───────────────────────────────────
+
+    private static void installCoverBlock() {
+        // ── Disable rear screen cover (back screen protection) ──────────
+        try {
+            android.content.Context sysCtx = HookUtil.getSystemContext();
+            if (sysCtx != null) {
+                coverBlocked = android.provider.Settings.Secure.getInt(
+                        sysCtx.getContentResolver(), "subscreen_cover_block", 1) == 1;
+            } else {
+                coverBlocked = true;
+            }
+            Log.i(TAG, "COVER: initial value read, coverBlocked=" + coverBlocked);
+        } catch (Throwable t) {
+            coverBlocked = true;
+            Log.w(TAG, "COVER: failed to read initial, defaulting true");
+        }
+
+        Class<?> dscm = XposedHelpers.findClass(
+                "com.android.server.power.DualScreenCoverManager", sysCl);
+        XposedHelpers.findAndHookMethod(dscm, "showCoverView",
+                int.class,
+                new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        int displayId = (int) param.args[0];
+                        if (displayId == 1 && coverBlocked) {
+                            param.setResult(null);
+                            Log.d(TAG, "COVER: blocked showCoverView on display 1");
+                        }
+                    }
+                });
+    }
+
+    // ── procState / adj guard ─────────────────────────────────────────
 
     /**
      * Keep our process at PROCESS_STATE_FOREGROUND_SERVICE and low OOM adj
@@ -361,89 +389,78 @@ public class SubscreenHook implements IXposedHookLoadPackage {
      * Minimal overhead: a volatile reference comparison on every call;
      * reflection-only on first-match (cached thereafter).
      */
-    private static void installProcessStateGuard(ClassLoader cl) {
-        // ── procState hook (for LMKD / cgroup) ──────────────────────
-        try {
-            Class<?> psr = XposedHelpers.findClass(
-                    "com.android.server.am.ProcessStateRecord", cl);
-            XposedBridge.log("[procguard] ProcessStateRecord class found: " + psr.getName());
-            XposedHelpers.findAndHookMethod(psr, "setCurProcState", int.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
-                            try {
-                                Object self = param.thisObject;
-                                if (self == cachedPsr) {
-                                    int v = (int) param.args[0];
-                                    if (v > 4) param.args[0] = 4;
-                                    return;
-                                }
-                                if (appField == null) {
-                                    try {
-                                        java.lang.reflect.Field f = psr.getDeclaredField("mApp");
-                                        f.setAccessible(true);
-                                        appField = f;
-                                        nameField = f.getType().getField("processName");
-                                    } catch (Throwable t) {
-                                        XposedBridge.log("[procguard] field resolve failed: "
-                                                + t.getMessage());
-                                        return;
-                                    }
-                                }
-                                Object pr = appField.get(self);
-                                if (pr == null) return;
-                                String name = (String) nameField.get(pr);
-                                if ("top.mlyr.subscreencenter".equals(name)) {
-                                    cachedPsr = self;
-                                    XposedBridge.log(
-                                            "[procguard] cached ProcessStateRecord for " + name);
-                                    int v = (int) param.args[0];
-                                    if (v > 4) param.args[0] = 4;
-                                }
-                            } catch (Throwable ignored) {}
-                        }
-                    });
-            XposedBridge.log("[procguard] setCurProcState hook installed");
-
-            // ── setProcState hook (for BroadcastQueue classification) ─
-            XposedHelpers.findAndHookMethod(psr, "setSetProcState", int.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
-                            try {
-                                if (param.thisObject != cachedPsr) return;
+    private static void installProcStateGuard() {
+        Class<?> psr = XposedHelpers.findClass(
+                "com.android.server.am.ProcessStateRecord", sysCl);
+        XposedBridge.log("[procguard] ProcessStateRecord class found: " + psr.getName());
+        XposedHelpers.findAndHookMethod(psr, "setCurProcState", int.class,
+                new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                        try {
+                            Object self = param.thisObject;
+                            if (self == cachedPsr) {
                                 int v = (int) param.args[0];
                                 if (v > 4) param.args[0] = 4;
-                            } catch (Throwable ignored) {}
-                        }
-                    });
-            XposedBridge.log("[procguard] setSetProcState hook installed");
-        } catch (Throwable t) {
-            XposedBridge.log("[procguard] procState hooks FAILED: " + t.getClass().getSimpleName()
-                    + ": " + t.getMessage());
-        }
-
-        // ── adj hook ──────────────────────────────────────────────────
-        try {
-            Class<?> psr = XposedHelpers.findClass(
-                    "com.android.server.am.ProcessStateRecord", cl);
-            XposedHelpers.findAndHookMethod(psr, "setCurAdj", int.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
-                            try {
-                                if (param.thisObject != cachedPsr) return;
+                                return;
+                            }
+                            if (appField == null) {
+                                try {
+                                    java.lang.reflect.Field f = psr.getDeclaredField("mApp");
+                                    f.setAccessible(true);
+                                    appField = f;
+                                    nameField = f.getType().getField("processName");
+                                } catch (Throwable t) {
+                                    XposedBridge.log("[procguard] field resolve failed: "
+                                            + t.getMessage());
+                                    return;
+                                }
+                            }
+                            Object pr = appField.get(self);
+                            if (pr == null) return;
+                            String name = (String) nameField.get(pr);
+                            if (TARGET_PKG.equals(name)) {
+                                cachedPsr = self;
+                                XposedBridge.log(
+                                        "[procguard] cached ProcessStateRecord for " + name);
                                 int v = (int) param.args[0];
-                                if (v > 200) param.args[0] = 200;
-                            } catch (Throwable ignored) {}
-                        }
-                    });
-            XposedBridge.log("[procguard] setCurAdj hook installed");
-        } catch (Throwable t) {
-            XposedBridge.log("[procguard] setCurAdj FAILED: " + t.getClass().getSimpleName()
-                    + ": " + t.getMessage());
-        }
+                                if (v > 4) param.args[0] = 4;
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                });
+
+        // ── setProcState hook (for BroadcastQueue classification) ─
+        XposedHelpers.findAndHookMethod(psr, "setSetProcState", int.class,
+                new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                        try {
+                            if (param.thisObject != cachedPsr) return;
+                            int v = (int) param.args[0];
+                            if (v > 4) param.args[0] = 4;
+                        } catch (Throwable ignored) {}
+                    }
+                });
     }
+
+    private static void installAdjCap() {
+        Class<?> psr = XposedHelpers.findClass(
+                "com.android.server.am.ProcessStateRecord", sysCl);
+        XposedHelpers.findAndHookMethod(psr, "setCurAdj", int.class,
+                new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                        try {
+                            if (param.thisObject != cachedPsr) return;
+                            int v = (int) param.args[0];
+                            if (v > 200) param.args[0] = 200;
+                        } catch (Throwable ignored) {}
+                    }
+                });
+    }
+
+    // ── Greeze exemption ──────────────────────────────────────────────
 
     /**
      * Lazy-resolve the target app's uid (may change on reinstall).
@@ -453,13 +470,12 @@ public class SubscreenHook implements IXposedHookLoadPackage {
         int u = greezeTargetUid;
         if (u >= 0) return u;
         try {
-            Class<?> at = Class.forName("android.app.ActivityThread");
-            Object atObj = at.getMethod("currentActivityThread").invoke(null);
-            android.content.Context sc = (android.content.Context)
-                    at.getMethod("getSystemContext").invoke(atObj);
-            u = sc.getPackageManager().getApplicationInfo(TARGET_PKG, 0).uid;
-            greezeTargetUid = u;
-            XposedBridge.log("[greeze] target uid resolved: " + u);
+            android.content.Context sc = HookUtil.getSystemContext();
+            if (sc != null) {
+                u = sc.getPackageManager().getApplicationInfo(TARGET_PKG, 0).uid;
+                greezeTargetUid = u;
+                XposedBridge.log("[greeze] target uid resolved: " + u);
+            }
         } catch (Throwable t) {
             XposedBridge.log("[greeze] uid resolve FAILED: " + t.getMessage());
         }
@@ -478,275 +494,89 @@ public class SubscreenHook implements IXposedHookLoadPackage {
      * Fix by (1) making the power-mode freeze policy never freeze our uid
      * and (2) making the broadcast restriction gate never restrict us.
      */
-    private static void installGreezeExemptHooks(ClassLoader cl) {
+    private static void installGreezeFreeze() {
         // Hook 1: PolicyMaker.isAllowFreeze(int) — the sole decision point
         // for the power-mode freeze (ActionExecute → frozen → freezeUids).
         // Return CANNOT_FREEZE (0) so we never enter the cgroup freezer on
         // screen-off.
-        try {
-            Class<?> policyMaker = XposedHelpers.findClass(
-                    "com.miui.server.greeze.power.PolicyMaker", cl);
-            XposedHelpers.findAndHookMethod(policyMaker, "isAllowFreeze",
-                    int.class, new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) throws Throwable {
-                            if (param.args.length >= 1) {
-                                int uid = (int) param.args[0];
-                                if (uid == greezeUid()) {
-                                    param.setResult(0); // CANNOT_FREEZE
-                                }
+        Class<?> policyMaker = XposedHelpers.findClass(
+                "com.miui.server.greeze.power.PolicyMaker", sysCl);
+        XposedHelpers.findAndHookMethod(policyMaker, "isAllowFreeze",
+                int.class, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                        if (param.args.length >= 1) {
+                            int uid = (int) param.args[0];
+                            if (uid == greezeUid()) {
+                                param.setResult(0); // CANNOT_FREEZE
                             }
                         }
-                    });
-            XposedBridge.log("[greeze] hook installed: PolicyMaker.isAllowFreeze");
-        } catch (Throwable t) {
-            XposedBridge.log("[greeze] PolicyMaker.isAllowFreeze hook FAILED: "
-                    + t.getClass().getSimpleName() + " " + t.getMessage());
-        }
+                    }
+                });
+    }
 
+    private static void installGreezeRestrict() {
         // Hook 2: GreezeManagerService.isRestrictReceiver(...) — the gate
         // behind BroadcastQueueModernStubImpl.checkReceiverIfRestricted.
         // Force "not restricted" for broadcasts destined to our uid, so even
         // if some other freeze source (Immobulus / LaunchMode / CpuLimit)
         // freezes us, the double-tap relay is never cached/dropped.
-        try {
-            Class<?> gms = XposedHelpers.findClass(
-                    "com.miui.server.greeze.GreezeManagerService", cl);
-            XposedHelpers.findAndHookMethod(gms, "isRestrictReceiver",
-                    android.content.Intent.class, int.class, String.class,
-                    int.class, String.class, new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) throws Throwable {
-                            if (param.args.length >= 4) {
-                                int calleeUid = (int) param.args[3];
-                                if (calleeUid == greezeUid()) {
-                                    param.setResult(false);
-                                }
+        Class<?> gms = XposedHelpers.findClass(
+                "com.miui.server.greeze.GreezeManagerService", sysCl);
+        XposedHelpers.findAndHookMethod(gms, "isRestrictReceiver",
+                android.content.Intent.class, int.class, String.class,
+                int.class, String.class, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                        if (param.args.length >= 4) {
+                            int calleeUid = (int) param.args[3];
+                            if (calleeUid == greezeUid()) {
+                                param.setResult(false);
                             }
                         }
-                    });
-            XposedBridge.log("[greeze] hook installed: GreezeManagerService.isRestrictReceiver");
-        } catch (Throwable t) {
-            XposedBridge.log("[greeze] isRestrictReceiver hook FAILED: "
-                    + t.getClass().getSimpleName() + " " + t.getMessage());
-        }
+                    }
+                });
     }
 
-    // ── v9.2: hijack the "妙想背屏" settings entry ────────────────
-    // Clicking the entry deep-links to ThemeManager via
-    //   Intent { act=miui.intent.action.rearscreen_setting pkg=com.android.thememanager }
-    // (verified on-device). Redirect that launch to our config screen by
-    // swapping the Intent at Activity.startActivity* in the settings process.
-
-    private static final String REARSCREEN_ACTION = "miui.intent.action.rearscreen_setting";
-    private static boolean rearscreenRedirectLogged = false;
-    private static final String SUBSCREEN_FRAGMENT =
-            "com.android.settings.subscreen.MiuiSubScreenSettings";
-    private static final String SUBSCREEN_NEW_TITLE = "背屏设置";
-    private static boolean rearscreenRenamedLogged = false;
-
-    private static void installSettingsHomeHijack(ClassLoader cl) {
-        retryHook("[v92]", cl, () -> {
-            // Rename the official entry: "妙想背屏" -> "背屏设置".
-            try {
-                Class<?> miuiSettings = XposedHelpers.findClass(
-                        "com.android.settings.MiuiSettings", cl);
-                XposedHelpers.findAndHookMethod(miuiSettings, "updateHeaderList",
-                        List.class, new XC_MethodHook() {
-                            @Override
-                            protected void afterHookedMethod(MethodHookParam param) throws Throwable {
-                                renameSubScreenHeader(param.args[0]);
-                            }
-                        });
-                XposedBridge.log("[v92] hooked MiuiSettings.updateHeaderList (rename)");
-            } catch (Throwable t) {
-                XposedBridge.log("[v92] updateHeaderList rename hook skip: " + t.getMessage());
-            }
-
-            // Redirect the deep-link launch to our config screen.
-            try {
-                XposedHelpers.findAndHookMethod(android.app.Activity.class,
-                        "startActivityForResult", android.content.Intent.class,
-                        int.class, android.os.Bundle.class, new XC_MethodHook() {
-                            @Override
-                            protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
-                                redirectRearScreenIntent(param);
-                            }
-                        });
-                XposedBridge.log("[v92] hooked Activity.startActivityForResult(Intent,int,Bundle)");
-            } catch (Throwable t) {
-                XposedBridge.log("[v92] startActivityForResult hook skip: " + t.getMessage());
-            }
-            try {
-                XposedHelpers.findAndHookMethod(android.app.Activity.class,
-                        "startActivity", android.content.Intent.class, new XC_MethodHook() {
-                            @Override
-                            protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
-                                redirectRearScreenIntent(param);
-                            }
-                        });
-                XposedBridge.log("[v92] hooked Activity.startActivity(Intent)");
-            } catch (Throwable t) {
-                XposedBridge.log("[v92] startActivity(Intent) hook skip: " + t.getMessage());
-            }
-            try {
-                XposedHelpers.findAndHookMethod(android.app.Activity.class,
-                        "startActivity", android.content.Intent.class,
-                        android.os.Bundle.class, new XC_MethodHook() {
-                            @Override
-                            protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
-                                redirectRearScreenIntent(param);
-                            }
-                        });
-                XposedBridge.log("[v92] hooked Activity.startActivity(Intent,Bundle)");
-            } catch (Throwable t) {
-                XposedBridge.log("[v92] startActivity(Intent,Bundle) hook skip: " + t.getMessage());
-            }
-        });
-    }
-
-    private static void redirectRearScreenIntent(XC_MethodHook.MethodHookParam param) {
-        try {
-            if (param.args == null || param.args.length < 1) return;
-            Object target = param.args[0];
-            if (!(target instanceof android.content.Intent)) return;
-            android.content.Intent i = (android.content.Intent) target;
-            if (!REARSCREEN_ACTION.equals(i.getAction())) return;
-
-            android.content.Intent redirect = new android.content.Intent();
-            redirect.setClassName("top.mlyr.subscreencenter",
-                    "top.mlyr.subscreen.MainActivity");
-            redirect.putExtra("open_tab", "config");
-            redirect.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
-            param.args[0] = redirect;
-
-            if (!rearscreenRedirectLogged) {
-                rearscreenRedirectLogged = true;
-                XposedBridge.log("[v92] REDIRECTED miui.intent.action.rearscreen_setting"
-                        + " (pkg=" + i.getPackage() + ") -> our config screen");
-            }
-        } catch (Throwable t) {
-            XposedBridge.log("[v92] redirect failed: " + t.getClass().getSimpleName()
-                    + " " + t.getMessage());
-        }
-    }
-
-    /**
-     * Rename the official "妙想背屏" header to "背屏设置". The header's title
-     * is a resource id (titleRes), so we set the CharSequence `title` field
-     * (which takes precedence in the list adapter) and zero the resource id.
-     */
-    private static void renameSubScreenHeader(Object listObj) {
-        if (!(listObj instanceof List)) return;
-        for (Object h : (List<?>) listObj) {
-            if (h == null) continue;
-            try {
-                Object frag = XposedHelpers.getObjectField(h, "fragment");
-                if (!SUBSCREEN_FRAGMENT.equals(frag)) continue;
-                setInstanceField(h, "title", SUBSCREEN_NEW_TITLE);
-                setInstanceField(h, "titleRes", 0);
-                if (!rearscreenRenamedLogged) {
-                    rearscreenRenamedLogged = true;
-                    XposedBridge.log("[v92] RENAMED 妙想背屏 -> " + SUBSCREEN_NEW_TITLE
-                            + " (header id=" + XposedHelpers.getObjectField(h, "id") + ")");
-                }
-                return;
-            } catch (Throwable t) {
-                XposedBridge.log("[v92] rename failed on a header: "
-                        + t.getClass().getSimpleName() + " " + t.getMessage());
-            }
-        }
-    }
-
-    private static java.lang.reflect.Field findFieldRecursive(Class<?> clazz, String name)
-            throws NoSuchFieldException {
-        Class<?> c = clazz;
-        while (c != null && c != Object.class) {
-            try {
-                java.lang.reflect.Field f = c.getDeclaredField(name);
-                f.setAccessible(true);
-                return f;
-            } catch (NoSuchFieldException e) {
-                c = c.getSuperclass();
-            }
-        }
-        throw new NoSuchFieldException(name + " not found in " + clazz.getName());
-    }
-
-    private static void setInstanceField(Object obj, String name, Object value) {
-        try {
-            findFieldRecursive(obj.getClass(), name).set(obj, value);
-        } catch (Throwable t) {
-            XposedBridge.log("[v92] setInstanceField(" + name + ") failed: "
-                    + t.getClass().getSimpleName() + " " + t.getMessage());
-        }
-    }
-
-    // ── Gesture capture (rear-screen touch observation) ─────────────
+    // ── Gesture service (rear-screen touch capture) ────────────────
     // Hooks MiuiSubscreenDoubleTapGesture.onPointerEvent — the unified
     // entry for ALL rear-display touch events (runs in the InputReader
-    // pipeline inside system_server). Observation only: the original
-    // double-tap detection is left untouched (no setResult). Captured
-    // events are relayed to the app process as GESTURE_EVENT broadcasts
-    // so the MainActivity log area can display live touch data while we
-    // explore the gesture-service pipeline.
-    private static void installGestureCaptureHook(ClassLoader cl) {
-        hookGestureCapture(cl, 0);
-    }
+    // pipeline inside system_server). The original double-tap detection
+    // is left untouched (no setResult). Captured events feed the gesture
+    // injector (RearGestureInjector) while the gesture service is active.
 
-    private static void hookGestureCapture(ClassLoader cl, int attempt) {
-        try {
-            Class<?> gestureClass = XposedHelpers.findClass(
-                    "com.miui.server.input.gesture.multifingergesture.gesture.MiuiSubscreenDoubleTapGesture",
-                    cl);
-            XposedHelpers.findAndHookMethod(gestureClass, "onPointerEvent",
-                    android.view.MotionEvent.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
-                            if (!gestureCaptureEnabled) return;
-                            if (param.args == null || param.args.length < 1) return;
-                            Object evObj = param.args[0];
-                            if (!(evObj instanceof android.view.MotionEvent)) return;
-                            handleRearTouch((android.view.MotionEvent) evObj);
-                        }
-                    });
-            XposedBridge.log("[gesture] onPointerEvent hook installed");
-            Log.i(TAG, "Gesture capture hook installed");
-        } catch (Throwable t) {
-            if (attempt < 10) {
-                final int next = attempt + 1;
-                final ClassLoader fcl = cl;
-                Log.w(TAG, "Gesture capture hook retry #" + next + ": " + t.getMessage());
-                new android.os.Handler(android.os.Looper.getMainLooper())
-                        .postDelayed(() -> hookGestureCapture(fcl, next), 1000L * next);
-            } else {
-                Log.e(TAG, "Gesture capture hook FAILED after retries: " + t.getMessage());
-                XposedBridge.log("[gesture] onPointerEvent hook FAILED after retries: "
-                        + t.getMessage());
-            }
-        }
+    private static void installGestureCapture() {
+        Class<?> gestureClass = XposedHelpers.findClass(
+                "com.miui.server.input.gesture.multifingergesture.gesture.MiuiSubscreenDoubleTapGesture",
+                sysCl);
+        XposedHelpers.findAndHookMethod(gestureClass, "onPointerEvent",
+                android.view.MotionEvent.class,
+                new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                        if (!gestureCaptureEnabled) return;
+                        if (param.args == null || param.args.length < 1) return;
+                        Object evObj = param.args[0];
+                        if (!(evObj instanceof android.view.MotionEvent)) return;
+                        handleRearTouch((android.view.MotionEvent) evObj);
+                    }
+                });
     }
 
     /**
-     * Unified rear-touch entry. Two independent consumers:
-     *  1. observation layer (gestureCaptureEnabled): relays raw events to the
-     *     app's log area (unchanged behaviour).
-     *  2. gesture service layer (gestureActive()): converts swipes into
-     *     AXIS_VSCROLL / AXIS_HSCROLL injections on the main display.
-     * Each is gated separately; the gate flip is watched so the injector
-     * state is reset the moment the service is no longer active.
+     * Unified rear-touch entry for the gesture service. Feeds the injector
+     * (gestureActive()) so rear swipes become synthetic touches on the main
+     * display. The gate flip is watched so the injector state is reset the
+     * moment the service is no longer active.
      */
     private static void handleRearTouch(android.view.MotionEvent ev) {
         try {
-            boolean capture = gestureCaptureEnabled;
             boolean inject = gestureActive();
 
             if (inject != lastGateActive) {
                 lastGateActive = inject;
                 Log.d(TAG, "gesture gate -> " + inject
-                        + " (cachedState=" + cachedState
-                        + ", capture=" + gestureCaptureEnabled + ")");
+                        + " (cachedState=" + cachedState + ")");
                 if (!inject) gestureInjector.reset();
             }
 
@@ -755,7 +585,6 @@ public class SubscreenHook implements IXposedHookLoadPackage {
             float x = ev.getX();
             float y = ev.getY();
 
-            // ── gesture service layer ──────────────────────────────
             if (inject) {
                 switch (action) {
                     case android.view.MotionEvent.ACTION_DOWN:
@@ -771,42 +600,6 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                     case android.view.MotionEvent.ACTION_CANCEL:
                         gestureInjector.onCancel(now);
                         break;
-                }
-            }
-
-            // ── observation layer (app log area) ───────────────────
-            if (capture) {
-                switch (action) {
-                    case android.view.MotionEvent.ACTION_DOWN: {
-                        gestureTracking = true;
-                        gestureStartX = x;
-                        gestureStartY = y;
-                        gestureStartTime = now;
-                        lastMoveSent = 0;
-                        sendGestureEvent("DOWN", x, y, now);
-                        break;
-                    }
-                    case android.view.MotionEvent.ACTION_MOVE: {
-                        if (gestureTracking && now - lastMoveSent >= 25) {
-                            lastMoveSent = now;
-                            sendGestureEvent("MOVE", x, y, now);
-                        }
-                        break;
-                    }
-                    case android.view.MotionEvent.ACTION_UP: {
-                        if (gestureTracking) {
-                            sendGestureEvent("UP", x, y, now);
-                            sendGestureSummary(gestureStartX, gestureStartY,
-                                    x, y, now - gestureStartTime,
-                                    x - gestureStartX, y - gestureStartY, now);
-                        }
-                        gestureTracking = false;
-                        break;
-                    }
-                    case android.view.MotionEvent.ACTION_CANCEL: {
-                        gestureTracking = false;
-                        break;
-                    }
                 }
             }
         } catch (Throwable ignored) {}
@@ -1034,65 +827,37 @@ public class SubscreenHook implements IXposedHookLoadPackage {
      * system_server injection passes as long as INJECT_EVENTS is held.
      * This probe only confirms our events reach the server's injector.
      */
-    private static void installScrollInjectionHook(ClassLoader cl) {
-        retryHook("[scroll]", cl, () -> {
-            Class<?> ims = XposedHelpers.findClass(
-                    "com.android.server.input.InputManagerService", cl);
-            XposedHelpers.findAndHookMethod(ims, "injectInputEventToTarget",
-                    android.view.InputEvent.class, int.class, int.class,
-                    boolean.class, String[].class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
-                            if (imsInstance == null && param.thisObject != null) {
-                                imsInstance = param.thisObject;
-                                Log.d(TAG, "captured InputManagerService instance");
-                            }
-                            if ((++injectProbeCounter & 0x1F) != 0) return;  // every 32nd
-                            try {
-                                int callingPid = android.os.Binder.getCallingPid();
-                                int callingUid = android.os.Binder.getCallingUid();
-                                if (param.args == null || param.args.length < 1) return;
-                                android.view.InputEvent ev =
-                                        (android.view.InputEvent) param.args[0];
-                                String desc = ev instanceof android.view.MotionEvent
-                                        ? android.view.MotionEvent.actionToString(
-                                                ((android.view.MotionEvent) ev).getActionMasked())
-                                        : ev.getClass().getSimpleName();
-                                Log.d(TAG, "probe: injectInputEventToTarget reached, ev=" + desc
-                                        + " callerPid=" + callingPid
-                                        + " callerUid=" + callingUid
-                                        + " myPid=" + android.os.Process.myPid());
-                            } catch (Throwable ignored) {}
+    private static void installInjectProbe() {
+        Class<?> ims = XposedHelpers.findClass(
+                "com.android.server.input.InputManagerService", sysCl);
+        XposedHelpers.findAndHookMethod(ims, "injectInputEventToTarget",
+                android.view.InputEvent.class, int.class, int.class,
+                boolean.class, String[].class,
+                new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                        if (imsInstance == null && param.thisObject != null) {
+                            imsInstance = param.thisObject;
+                            Log.d(TAG, "captured InputManagerService instance");
                         }
-                    });
-        });
-    }
-
-    private interface HookInstaller { void install() throws Throwable; }
-
-    /** Install a hook with exponential backoff retries; never throws. */
-    private static void retryHook(String tag, ClassLoader cl, HookInstaller installer) {
-        retryHook(tag, cl, installer, 0);
-    }
-
-    private static void retryHook(String tag, ClassLoader cl, HookInstaller installer, int attempt) {
-        try {
-            installer.install();
-            XposedBridge.log(tag + " installed");
-            Log.i(TAG, tag + " installed");
-        } catch (Throwable t) {
-            if (attempt < 8) {
-                final int next = attempt + 1;
-                final ClassLoader fcl = cl;
-                Log.w(TAG, tag + " retry #" + next + ": " + t.getMessage());
-                new android.os.Handler(android.os.Looper.getMainLooper())
-                        .postDelayed(() -> retryHook(tag, fcl, installer, next), 1000L * next);
-            } else {
-                Log.e(TAG, tag + " FAILED after retries: " + t.getMessage());
-                XposedBridge.log(tag + " FAILED after retries: " + t.getMessage());
-            }
-        }
+                        if ((++injectProbeCounter & 0x1F) != 0) return;  // every 32nd
+                        try {
+                            int callingPid = android.os.Binder.getCallingPid();
+                            int callingUid = android.os.Binder.getCallingUid();
+                            if (param.args == null || param.args.length < 1) return;
+                            android.view.InputEvent ev =
+                                    (android.view.InputEvent) param.args[0];
+                            String desc = ev instanceof android.view.MotionEvent
+                                    ? android.view.MotionEvent.actionToString(
+                                            ((android.view.MotionEvent) ev).getActionMasked())
+                                    : ev.getClass().getSimpleName();
+                            Log.d(TAG, "probe: injectInputEventToTarget reached, ev=" + desc
+                                    + " callerPid=" + callingPid
+                                    + " callerUid=" + callingUid
+                                    + " myPid=" + android.os.Process.myPid());
+                        } catch (Throwable ignored) {}
+                    }
+                });
     }
 
     /**
@@ -1251,38 +1016,6 @@ public class SubscreenHook implements IXposedHookLoadPackage {
         }
     }
 
-    private static void sendGestureEvent(String type, float x, float y, long t) {
-        if (serviceCtx == null) return;
-        try {
-            android.content.Intent i = new android.content.Intent("top.mlyr.subscreen.GESTURE_EVENT");
-            i.addFlags(android.content.Intent.FLAG_RECEIVER_FOREGROUND);
-            i.putExtra("type", type);
-            i.putExtra("x", x);
-            i.putExtra("y", y);
-            i.putExtra("time", t);
-            serviceCtx.sendBroadcast(i);
-        } catch (Throwable ignored) {}
-    }
-
-    private static void sendGestureSummary(float sx, float sy, float ex, float ey,
-            long dur, float dx, float dy, long t) {
-        if (serviceCtx == null) return;
-        try {
-            android.content.Intent i = new android.content.Intent("top.mlyr.subscreen.GESTURE_EVENT");
-            i.addFlags(android.content.Intent.FLAG_RECEIVER_FOREGROUND);
-            i.putExtra("type", "GESTURE");
-            i.putExtra("startX", sx);
-            i.putExtra("startY", sy);
-            i.putExtra("endX", ex);
-            i.putExtra("endY", ey);
-            i.putExtra("dur", dur);
-            i.putExtra("dx", dx);
-            i.putExtra("dy", dy);
-            i.putExtra("time", t);
-            serviceCtx.sendBroadcast(i);
-        } catch (Throwable ignored) {}
-    }
-
     private static void relayUserDoubleClick() {
         try {
             if (serviceCtx != null) {
@@ -1310,14 +1043,13 @@ public class SubscreenHook implements IXposedHookLoadPackage {
      */
     private static void markPowerSleep() {
         try {
-            Class<?> at = Class.forName("android.app.ActivityThread");
-            Object atObj = at.getMethod("currentActivityThread").invoke(null);
-            android.content.Context sc = (android.content.Context)
-                    at.getMethod("getSystemContext").invoke(atObj);
-            android.provider.Settings.Secure.putInt(
-                    sc.getContentResolver(),
-                    "subscreen_power_sleep", 1);
-            Log.i(TAG, "POWER_SLEEP: flag written (power-button rear screen off)");
+            android.content.Context sc = HookUtil.getSystemContext();
+            if (sc != null) {
+                android.provider.Settings.Secure.putInt(
+                        sc.getContentResolver(),
+                        "subscreen_power_sleep", 1);
+                Log.i(TAG, "POWER_SLEEP: flag written (power-button rear screen off)");
+            }
         } catch (Throwable t) {
             Log.w(TAG, "POWER_SLEEP: flag write failed: " + t.getMessage());
         }
@@ -1330,14 +1062,13 @@ public class SubscreenHook implements IXposedHookLoadPackage {
      */
     private static void clearPowerSleepFlag() {
         try {
-            Class<?> at = Class.forName("android.app.ActivityThread");
-            Object atObj = at.getMethod("currentActivityThread").invoke(null);
-            android.content.Context sc = (android.content.Context)
-                    at.getMethod("getSystemContext").invoke(atObj);
-            android.provider.Settings.Secure.putInt(
-                    sc.getContentResolver(),
-                    "subscreen_power_sleep", 0);
-            Log.d(TAG, "POWER_SLEEP: flag cleared (consumed by app)");
+            android.content.Context sc = HookUtil.getSystemContext();
+            if (sc != null) {
+                android.provider.Settings.Secure.putInt(
+                        sc.getContentResolver(),
+                        "subscreen_power_sleep", 0);
+                Log.d(TAG, "POWER_SLEEP: flag cleared (consumed by app)");
+            }
         } catch (Throwable t) {
             Log.w(TAG, "POWER_SLEEP: flag clear failed: " + t.getMessage());
         }
@@ -1367,7 +1098,7 @@ public class SubscreenHook implements IXposedHookLoadPackage {
         // 2. 竞态检查：进程在注册瞬间已死亡
         if (!binder.isBinderAlive()) {
             Log.w(TAG, "KEEPER: binder already dead, pulling up immediately");
-            XposedBridge.log("SubscreenHook: KEEPER binder dead on arrival, restarting");
+            XposedBridge.log("SystemServiceHook: KEEPER binder dead on arrival, restarting");
             keeperBinder = null;
             startApk(ctx);
             return;
@@ -1379,12 +1110,12 @@ public class SubscreenHook implements IXposedHookLoadPackage {
             keeperBinder = binder;
             keeperCtx = new java.lang.ref.WeakReference<>(ctx);
             Log.i(TAG, "KEEPER: linkToDeath OK");
-            XposedBridge.log("SubscreenHook: KEEPER linked");
+            XposedBridge.log("SystemServiceHook: KEEPER linked");
             sendKeeperLinked(ctx);
         } catch (Throwable t) {
             // RemoteException / DeadObjectException: 进程正在死亡或已经死亡
             Log.w(TAG, "KEEPER: linkToDeath FAILED (dying/dead): " + t.getClass().getSimpleName());
-            XposedBridge.log("SubscreenHook: KEEPER link failed, restarting: " + t.getMessage());
+            XposedBridge.log("SystemServiceHook: KEEPER link failed, restarting: " + t.getMessage());
             keeperBinder = null;
             startApk(ctx);
         }
@@ -1413,14 +1144,14 @@ public class SubscreenHook implements IXposedHookLoadPackage {
     private static void startApk(android.content.Context ctx) {
         try {
             android.content.Intent i = new android.content.Intent();
-            i.setClassName("top.mlyr.subscreencenter",
+            i.setClassName(TARGET_PKG,
                     "top.mlyr.subscreen.SubScreenService");
             ctx.startService(i);
             Log.i(TAG, "KEEPER: startService OK");
-            XposedBridge.log("SubscreenHook: KEEPER pull-up sent");
+            XposedBridge.log("SystemServiceHook: KEEPER pull-up sent");
         } catch (Throwable t) {
             Log.e(TAG, "KEEPER: startService FAILED: " + t.getMessage());
-            XposedBridge.log("SubscreenHook: KEEPER startService FAILED: " + t.getMessage());
+            XposedBridge.log("SystemServiceHook: KEEPER startService FAILED: " + t.getMessage());
         }
     }
 
@@ -1429,7 +1160,7 @@ public class SubscreenHook implements IXposedHookLoadPackage {
         @Override
         public void binderDied() {
             Log.i(TAG, "KEEPER: binderDied — APK process died");
-            XposedBridge.log("SubscreenHook: KEEPER apk died, restarting");
+            XposedBridge.log("SystemServiceHook: KEEPER apk died, restarting");
 
             // 主动解绑已死亡的 binder，防止 Binder 驱动残留
             // binderDied 被触发后 unlinkToDeath 并非必需，但显式调用是最佳实践
@@ -1444,7 +1175,6 @@ public class SubscreenHook implements IXposedHookLoadPackage {
             // pull-up or manual open), so this reset is always self-healing.
             cachedState = "OFF";
             gestureCaptureEnabled = false;
-            gestureTracking = false;
 
             android.content.Context ctx = keeperCtx != null ? keeperCtx.get() : null;
             if (ctx == null) {
@@ -1458,10 +1188,7 @@ public class SubscreenHook implements IXposedHookLoadPackage {
     private static void registerCommandReceiver() {
         Log.i(TAG, "registerCommandReceiver: START");
         try {
-            Class<?> at = Class.forName("android.app.ActivityThread");
-            Object atObj = at.getMethod("currentActivityThread").invoke(null);
-            android.content.Context ctx = (android.content.Context)
-                    at.getMethod("getSystemContext").invoke(atObj);
+            android.content.Context ctx = HookUtil.getSystemContext();
             if (ctx == null) {
                 Log.e(TAG, "registerCommandReceiver: getSystemContext returned NULL");
                 return;
@@ -1478,10 +1205,15 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                 android.provider.Settings.Secure.putInt(
                         ctx.getContentResolver(), "subscreen_module_active", 1);
                 Log.i(TAG, "ACTIVE: module activation marker written");
-                XposedBridge.log("SubscreenHook: module active marker written");
+                XposedBridge.log("SystemServiceHook: module active marker written");
             } catch (Throwable t) {
                 Log.w(TAG, "ACTIVE: failed to write marker: " + t.getMessage());
             }
+
+            // The provider is guaranteed ready here (well after boot), so flush the
+            // hook-status map reported during handleLoadPackage — the boot-time writes
+            // may have been dropped while the SettingsProvider was still coming up.
+            HookStatus.flush(HookStatus.KEY_SYSTEM);
 
             android.content.IntentFilter filter = new android.content.IntentFilter();
             filter.addAction("top.mlyr.subscreen.WAKE");
@@ -1600,7 +1332,6 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                     if ("top.mlyr.subscreen.GESTURE_CAPTURE".equals(action)) {
                         boolean enable = intent.getBooleanExtra("enable", false);
                         gestureCaptureEnabled = enable;
-                        if (!enable) gestureTracking = false;
                         Log.d(TAG, "GESTURE_CAPTURE set to " + enable);
                         return;
                     }

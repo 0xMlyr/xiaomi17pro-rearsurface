@@ -34,7 +34,6 @@ public class SubScreenService extends Service {
     private static final String PREFS_NAME = "subdashboard";
     private static final String KEY_GESTURE_ENABLED = "gesture_enabled";
     private static final String KEY_KEEP_AWAKE = "keep_awake";
-    private static final String ACTION_GESTURE_STATE = "top.mlyr.subscreen.GESTURE_STATE_CHANGED";
     private static final String ACTION_KEEPER_LINKED = "top.mlyr.subscreen.KEEPER_LINKED";
     private static final String ACTION_REQUEST_KEEPER = "top.mlyr.subscreen.REQUEST_KEEPER";
     private static HostPresentation presentation;
@@ -232,7 +231,6 @@ public class SubScreenService extends Service {
             new Handler(Looper.getMainLooper())
                     .postDelayed(() -> sendGestureCaptureBroadcast(true), 3000);
         }
-        sendGestureStateBroadcast(on);
     }
 
     /** Silent restore at service start. */
@@ -244,18 +242,7 @@ public class SubScreenService extends Service {
         if (on) {
             new Handler(Looper.getMainLooper())
                     .postDelayed(() -> sendGestureCaptureBroadcast(true), 3000);
-            sendGestureStateBroadcast(true);
         }
-    }
-
-    /** Broadcasts the current gesture state so MainActivity can sync its switch. */
-    private void sendGestureStateBroadcast(boolean on) {
-        try {
-            Intent i = new Intent(ACTION_GESTURE_STATE);
-            i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
-            i.putExtra("enabled", on);
-            sendBroadcast(i);
-        } catch (Throwable ignored) {}
     }
 
     /** Silent restore of the user's keep-awake preference at service start. */

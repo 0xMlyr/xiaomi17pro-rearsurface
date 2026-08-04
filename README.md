@@ -55,7 +55,7 @@
 ## 架构
 
 ```
-┌─ LSPosed 模块 (SubscreenHook) — 注入 system_server ────────┐
+┌─ LSPosed 模块 (SystemServiceHook) — 注入 system_server ────┐
 │  权限绕过：addWindowBegin / hasPermission                    │
 │  电源控制：wakeUpWithDisplayId / goToSleepWithDisplayId     │
 │  亮度控制：原始 Binder transact 直连 DisplayManager          │
@@ -64,6 +64,11 @@
 │  广播延迟优化：FLAG_RECEIVER_FOREGROUND (505ms → 5ms)       │
 │  procState 防杀：ProcessStateRecord Hook                    │
 │  ProcessPolicy 白名单                                       │
+│  逐 hook 独立重试 + 状态上报（HookUtil/HookStatus）           │
+└─────────────────────────────────────────────────────────────┘
+
+┌─ LSPosed 模块 (SettingsHook) — 注入 com.android.settings ──┐
+│  妙想背屏入口改名 + 深链重定向到本模块配置页                  │
 └─────────────────────────────────────────────────────────────┘
 
 ┌─ App 进程 (SubScreenService + MainActivity) ───────────────┐
@@ -134,7 +139,7 @@ DesktopPage 实现 Compose Canvas 点阵时钟：5×9 像素矩阵，Dp 直接�
 
 ### v7: 事件驱动状态机
 
-抹掉散落在三处（SubscreenHook、HostPresentation、SubScreenService）的四个布尔字段（`overlayActive`、`overlayStandaloneMode` 等），引入 `RearDisplayStateMachine` 作为唯一裁决中心。
+抹掉散落在三处（Hook、HostPresentation、SubScreenService）的四个布尔字段（`overlayActive`、`overlayStandaloneMode` 等），引入 `RearDisplayStateMachine` 作为唯一裁决中心。
 
 - 四种逻辑状态，所有 IPC 和系统回调统一转换为 Event
 - Hook 侧不再持有业务状态——`goToSleepWithDisplayId`/`wakeUpWithDisplayId(reason=6)` 被拦截后 relay UserDoubleClick 给状态机
@@ -157,7 +162,7 @@ $env:JAVA_HOME = "C:\Users\Ramitd\jdk-21"
 .\gradlew.bat installDebug --no-configuration-cache
 ```
 
-LSPosed Manager 中启用模块，作用域仅勾选 **android**（system_server）。首次安装或 `SubscreenHook.java` 修改后需完全重启手机。仅 App 层变更只需：
+LSPosed Manager 中启用模块，作用域勾选 **android**（system_server）与 **com.android.settings**。首次安装或 Hook 代码（`hook/` 下文件、`xposed_init`）修改后需完全重启手机。仅 App 层变更只需：
 
 ```
 adb shell "am force-stop top.mlyr.subscreencenter; am start -n top.mlyr.subscreencenter/top.mlyr.subscreen.MainActivity"
@@ -190,7 +195,11 @@ adb shell "am force-stop top.mlyr.subscreencenter; am start -n top.mlyr.subscree
 
 ```
 LSPound Module/app/src/main/java/top/mlyr/subscreen/
-├── SubscreenHook.java              ← system_server Hook (权限/电源/保活)
+├── hook/
+│   ├── SettingsHook.java           ← 注入 com.android.settings（入口改名/重定向）
+│   ├── SystemServiceHook.java      ← 注入 system_server（权限/电源/保活/手势）
+│   ├── HookUtil.java               ← 统一 retry + 反射工具（逐 hook 独立重试）
+│   └── HookStatus.java             ← Settings.Secure 状态上报（设置页卡片数据源）
 ├── SubScreenService.java           ← 前台 Service (生命周期/事件源)
 ├── MainActivity.kt                 ← Compose 控制面板
 ├── presentation/

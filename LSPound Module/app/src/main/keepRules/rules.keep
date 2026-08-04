@@ -4,13 +4,14 @@
 # For more details, see
 #   https://d.android.com/r/tools/r8/keep-rules
 
-# ── LSPosed module entry point ─────────────────────────────────────────
-# Loaded by NAME from assets/xposed_init. R8 must not rename/remove it,
-# otherwise the module silently stops loading into system_server.
--keep class top.mlyr.subscreen.SubscreenHook { *; }
+# ── LSPosed module entry points ───────────────────────────────────────
+# Loaded by NAME from assets/xposed_init. R8 must not rename/remove them,
+# otherwise the module silently stops loading into the target processes.
+-keep class top.mlyr.subscreen.hook.SettingsHook { *; }
+-keep class top.mlyr.subscreen.hook.SystemServiceHook { *; }
 
 # ── Started by system_server via Intent.setClassName(...) string ──────
-# SubscreenHook.startApk() references this class by package+class string,
+# SystemServiceHook.startApk() references this class by package+class string,
 # which R8 cannot see. Must keep the class (and its onStartCommand).
 -keep class top.mlyr.subscreen.SubScreenService { *; }
 
