@@ -31,6 +31,9 @@ class RearDisplayStateMachine(
             val durationMs: Long = 4000L
         ) : Event()
         data object OverlayFinished : Event()
+        // 占位事件：服务页超时息屏由 OS 系统实现（PMS.dozePowerGroupLocked），
+        // 本事件由 `serviceTimeout` 定时器承载但当前从不 post —— 永不实际发出，
+        // 仅保留转移语义（SERVICE_ONLY/OVERLAY_ON_SERVICE 分支）备用。
         data object ServiceTimeout : Event()
         data object UserPresent : Event()
         data object UserAway : Event()

@@ -19,6 +19,12 @@ import android.widget.TextView;
 
 import top.mlyr.subscreen.presentation.ServicePage;
 
+/**
+ * 背屏 cutout / 圆角标定画布。
+ *
+ * 业务保留：当前主要 servicepage 尚无切换机制，本页暂不可达（未 register）。
+ * 需要标定时通过 ServicePageManager.register + switchTo("debug") 接入。
+ */
 public class ScreenViewDebug extends ServicePage {
 
     public ScreenViewDebug() { super("debug"); }

@@ -1435,6 +1435,17 @@ public class SubscreenHook implements IXposedHookLoadPackage {
             // binderDied 被触发后 unlinkToDeath 并非必需，但显式调用是最佳实践
             unlinkKeeper();
 
+            // The app process is gone, so its state machine no longer exists.
+            // Reset the hook-side mirror to the neutral OFF; otherwise the
+            // double-tap SLEEP block (`cachedState != "OFF"`) keeps hijacking
+            // the system's double-tap on the rear display even though nothing
+            // renders, and the user loses manual control of the back screen.
+            // The app re-syncs via STATE_SYNC after it restarts (keeper
+            // pull-up or manual open), so this reset is always self-healing.
+            cachedState = "OFF";
+            gestureCaptureEnabled = false;
+            gestureTracking = false;
+
             android.content.Context ctx = keeperCtx != null ? keeperCtx.get() : null;
             if (ctx == null) {
                 Log.e(TAG, "KEEPER: keeper context lost, cannot restart");

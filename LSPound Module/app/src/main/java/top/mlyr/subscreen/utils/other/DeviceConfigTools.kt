@@ -2,13 +2,20 @@ package top.mlyr.subscreen.utils.other
 
 import android.annotation.SuppressLint
 import android.os.Build
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import top.mlyr.subscreen.utils.RootHelper.executeRootCommand
 import top.mlyr.subscreen.utils.RootHelper.hasRootAccess
 
 object DeviceConfigTools {
 
-    // 设备名需要 Root 获取（persist 属性），无 Root 时显示占位
-    val deviceName: String by lazy {
+    val androidVersion: String = getSystemProperties("ro.build.version.release")
+
+    /**
+     * 设备名需要 Root 获取（persist 属性），无 Root 时显示占位。
+     * 内部在 IO 调度器上执行 `su` + getprop，UI 线程可安全调用。
+     */
+    suspend fun fetchDeviceName(): String = withContext(Dispatchers.IO) {
         if (hasRootAccess()) {
             val (code, name) = executeRootCommand("getprop persist.private.device_name")
             if (code == 0 && name.isNotBlank()) name else "No Root Permission"
@@ -16,8 +23,6 @@ object DeviceConfigTools {
             "No Root Permission"
         }
     }
-
-    val androidVersion: String = getSystemProperties("ro.build.version.release")
 
     val marketName by lazy {
         val marketName: String = getSystemProperties("ro.product.marketname")

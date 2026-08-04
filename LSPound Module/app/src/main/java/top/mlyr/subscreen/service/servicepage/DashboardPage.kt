@@ -22,6 +22,13 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/**
+ * 备用系统监控仪表盘（CPU/温度/RAM/Swap/公网 IP）。
+ *
+ * 业务保留：当前主要 servicepage（DesktopPage）尚未开发完善的页面切换机制，
+ * 本页暂不可达（未 register）。待主页面开发完成后，通过
+ * ServicePageManager.register + switchTo("dashboard") 接入即可。
+ */
 class DashboardPage : ServicePage("dashboard") {
 
     private var timeView: TextView? = null

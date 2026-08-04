@@ -645,6 +645,11 @@ private fun AboutDeviceInfoCard(
     visualTokens: AboutVisualTokens,
     animateEnter: Boolean,
 ) {
+    // Device name requires root (su getprop) — load it off the main thread.
+    var deviceName by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        deviceName = DeviceConfigTools.fetchDeviceName()
+    }
     AboutReveal(
         enabled = animateEnter,
         revealKey = "device_info_card",
@@ -683,7 +688,7 @@ private fun AboutDeviceInfoCard(
                 modifier = Modifier.padding(deviceInfoCardPadding),
             ) {
                 Text(
-                    text = DeviceConfigTools.deviceName,
+                    text = deviceName ?: "…",
                     modifier = Modifier.padding(bottom = AboutDeviceInfoHeaderBottomSpacing),
                     fontSize = 24.sp,
                     fontWeight = FontWeight.Medium,

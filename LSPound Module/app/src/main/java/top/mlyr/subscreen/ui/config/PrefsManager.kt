@@ -49,11 +49,6 @@ class PrefsManager(val prefs: SharedPreferences) {
         prefs.edit().putFloat(key, value).apply()
     }
 
-    fun getRequirementValue(key: String): Any? {
-        if (!prefs.contains(key)) return null
-        return prefs.all[key]
-    }
-
     companion object {
         const val PREFS_NAME = "subdashboard"
         fun Context.getPrefsManager(): PrefsManager = PrefsManager(

@@ -212,4 +212,99 @@ res/values/strings.xml
 
 ---
 
-*本文档基于 v9.3 修复会话记录整理。核心产出：状态机业务请求 API（`requestServiceOn`/`requestServiceOff`）、`powerSleep` 从失效到修复的完整历程、以及 PMS 锁内禁止广播的架构教训。*
+# v9.3.2 追加：全量代码审计问题清单与后续处理
+
+> 日期：2026-08-05
+> 对全量源码（43 文件，Java/Kotlin 有效 ~6800 行）做了一次系统审计，随后逐条与开发者确认定性并落地修复。本节约分两部分：**审计结论汇总**（含与 read_for_agnet 各文档的差异核验）与**已实施修复**。
+
+---
+
+## 一、审计问题清单与逐条裁决
+
+### H 级（高优先级候选）
+
+| 编号 | 问题 | 裁决 | 处置 |
+|---|---|---|---|
+| H1 | `isUserPresent` 陈旧 → 手势态无法退出 → 背屏常亮 | **降级 LOW** | 实测归因：主屏超时熄屏时 keyguard 同步锁定，`screenOffReceiver` 的 1s 窗口内 `isKeyguardLocked()==true` → `UserAway` → 状态机收束 OFF。推导的"陈旧 true"依赖"熄屏不锁 keyguard"的窄配置，实测配置由系统行为天然兜住。仅留防御性备忘：若日后加固，可在 `handleDisplayOff` 的 forceOff 分支引入"主屏 ON 状态门控"（只用于收束路径，不碰进入路径，避免 AOD/DOZE 抖动） |
+| H2 | 启动/keeper 拉起时 Launch 动画无条件 `screenOn()` → 背屏无故亮 3s | **既定设计** | 核实通过：Launch 走标准 Overlay 生命周期，3s 后 `OverlayFinished` 由状态机拉回——`!euP` 落 OFF、`euP` 落 GESTURE_MODE（正确设计态），无"亮后不熄"。动画目的即显式提示"应用已启动/重启" |
+| H3 | `DeviceConfigTools.deviceName` 主线程阻塞执行 `su`（About 页组合期）→ ANR 风险 | **确认 bug，已修复** | 见第二节 |
+| H4 | force-stop 后 hook `cachedState` 静态残留活跃态 → 双击既唤不出内容也关不掉背屏（reason=6 SLEEP 被 `cachedState != "OFF"` 阻断） | **确认 bug，已修复** | 见第二节 |
+
+### M 级（中优先级）
+
+| 编号 | 问题 | 裁决 | 处置 |
+|---|---|---|---|
+| M1 | 手势观察层在 InputReader 线程同步 `sendBroadcast`（25ms 节流）；且观察/注入共用 `gestureCaptureEnabled` 单一开关，与注释 "each gated separately" 不符 | **疑似 bug，待处理** | 两点：① 观察层广播应 offload 到注入 HandlerThread；② 注释与实现不符应修注释或拆旗标。当前 UI 仅一个"背屏手势"开关，耦合是语义自然结果；生产手势开启时 GESTURE_EVENT 广播流属无效负载，应仅在调试观察时发送 |
+| M2 | 手势模式下系统双击检测与触摸转发冲突 | **实质已解决（既定设计）** | 双击是退出手势模式的必要显式动作，不可移除。手势模式目标转发内容仅为滑动：单击/长按/双击在 ARM 阈值内本地静默吞掉，双击另行处理（GESTURE_MODE→SERVICE_ONLY）。语义正交，无冲突。v8.4 文档中"手势模式禁用系统双击（`setBackscreenDoubleTapEnable`）"的后续方向**作废** |
+| M3 | `setCurProcState` guard 在 system_server 热路径做反射（2 次 Field.get + equals） | **降级 LOW，文档记录** | 字段查找已缓存、JIT 内联 Field.get，单次 ~50-150ns，按 100 次/秒计 ≈ 20µs/秒，可忽略。真正大头是 LSPosed hook 分发固有开销，无法规避。维持现状 |
+| M4 | `RearGestureInjector.reset()` 在 gate 翻转时 post UP，可能与排队中的 DOWN/MOVE 乱序 | **疑似 bug，待处理** | reset 时应清空注入队列或加序列号 |
+| M5 | 手势层显示 "GESTURE" 文字，与 v9.3"纯黑无区分"表述矛盾 | **既定设计** | 调试期显示文字方便观察；最终方案移除文字显示纯黑即可。纯黑后 GESTURE_MODE 与 OFF 视觉零区分，注意"手势是否激活"无反馈——v8.4.1 设计的通知/悬浮横幅在当前代码中不存在（文档超前），后续需补或明示取舍 |
+
+### D 级（死代码 / 清理项）
+
+| 项 | 裁决 |
+|---|---|
+| `DashboardPage.kt` / `ScreenViewDebug.java` 未注册（v6 移除 Cycle Page 后不可达） | 业务保留：当前主要 servicepage 尚未开发，自然无切换机制 |
+| `ServiceTimeout` 事件 / `serviceTimeout` / `cancelServiceTimeout` | 占位：超时息屏是 OS 系统实现，非代码主动驱动，永不发出。留作符号 |
+| `PrefsManager.getRequirementValue` / `BlurExt.rememberBlurBackdrop` / `PageUtils.BlurredBar` / `ArtMotion.ArtSwapContent` / `OverlayPageManager.dismissAll`/`isShowing` / `ServicePageManager.getCurrentId` / `ColorBlendToken.Overlay_Thin_Dark`/`Pured_Regular_Dark` | 真·零调用，可安全清理 |
+| v7 文档记载的 `SubscreenHook.sendToApk` 死代码 | 当前代码中已不存在，无需处理 |
+
+### 文档-代码差异核验（以当前代码为准）
+
+| 文档声称 | 当前代码实际 |
+|---|---|
+| v8.4.1：手势状态通知 + 悬浮横幅 + 快捷开关已实现 | **不存在**。`SubScreenService` 无 `showGestureNotification`/无 `subdashboard_gesture` 通道。已回退或文档超前 |
+| README：充电动画"电量百分比实时文字注入" | `Charging.kt` 仅在 createView 注入一次 pct，电量变化不刷新已显示 overlay |
+| v8.4：观察/注入 "each gated separately" | 同一 `gestureCaptureEnabled` boolean |
+| v9.3：GESTURE_MODE 纯黑无区分 | 显示 "GESTURE" 文本（调试遗留，既定） |
+
+---
+
+## 二、已实施修复
+
+### 修复 1（H3）：`DeviceConfigTools` 主线程 `su` 阻塞 → IO 异步化
+
+**根因**：`DeviceConfigTools.deviceName` 是 `by lazy`，About 页组合期访问时在**主线程**执行 `Runtime.exec("su") + waitFor()`，可阻塞数秒触发 ANR。同仓库 `ConfigScreen` 的 root 检测已正确放 `Dispatchers.IO`，About 页未同步处理。
+
+**变更**：
+
+```
+DeviceConfigTools.kt
+  - 移除阻塞的 `val deviceName by lazy { ... }`（消除再触发隐患）
+  + 新增 `suspend fun fetchDeviceName(): String = withContext(Dispatchers.IO) { ... }`
+AboutScreen.kt  AboutDeviceInfoCard
+  + `var deviceName by remember { mutableStateOf<String?>(null) }`
+  + `LaunchedEffect(Unit) { deviceName = DeviceConfigTools.fetchDeviceName() }`
+  + 加载中显示占位符 "…"
+```
+
+### 修复 2（H4）：force-stop 后双击被 hook 阻断 → `binderDied` 复位镜像状态
+
+**根因**：hook 的 `cachedState` 是静态镜像。App 进程死亡（含 force-stop，stopped state 使 keeper `startService` 被 AMS 静默拒绝、App 无法自愈）时，`cachedState` 残留活跃态 → `goToSleepWithDisplayId` hook 的 `cachedState != "OFF"` 条件持续阻断系统双击 SLEEP → 背屏双击只能唤醒（`wakeUpWithDisplayId` hook 不 block）却无法熄灭，停在"亮的空白屏"。
+
+**变更**（`SubscreenHook.java` `keeperDeathRecipient.binderDied()`）：
+
+```java
+// App 进程死亡，其状态机已不存在。复位 hook 侧镜像到中性 OFF，
+// 否则双击 SLEEP 阻断（cachedState != "OFF"）会持续劫持系统双击，
+// 即使已无内容渲染，用户也失去背屏手动控制权。
+// App 重启后由 STATE_SYNC 重新同步，复位永远自愈。
+cachedState = "OFF";
+gestureCaptureEnabled = false;
+gestureTracking = false;
+```
+
+**注意**：H4 改的是 `SubscreenHook.java`（system_server 注入），**需完全重启手机生效**。H3 为纯 App 层，`force-stop + start` 即可。
+
+---
+
+## 三、验证
+
+- `assembleDebug` BUILD SUCCESSFUL（R8 minify 通过，keep 规则未受影响）
+- `adb install -r app-debug.apk` Success（device ffe270c8）
+- H3：About 页设备名异步加载，UI 不再被 `su` 阻塞
+- H4：待重启手机后验证——force-stop 模块后，背屏双击应恢复系统原生熄屏控制
+
+---
+
+*本文档基于 v9.3 后一轮全量代码审计会话记录整理。核心产出：H1 实测归因（keyguard-at-screen-off 天然兜底）、H3/H4 两处修复落地、M2/M5 设计定案、死代码清理清单与文档差异核验。*

@@ -34,9 +34,16 @@ class ServicePageManager(private val container: ViewGroup) {
         Log.d("PageManager", "switched to: $id")
     }
 
-    fun getCurrentId(): String? = currentPage?.id
-
     fun getCurrentPage(): ServicePage? = currentPage
+
+    /**
+     * 当前激活 ServicePage 的 id。
+     *
+     * 业务保留：供页面轮换/路由定位使用（对应旧版 `cyclePage()` 在
+     * `PAGE_IDS` 数组中按当前 id 计算下一页的语义），也是"避免重复 switch 到
+     * 同一 id 页面"的定位查询。后续业务 servicepage 接入切换机制时需要，故保留。
+     */
+    fun getCurrentId(): String? = currentPage?.id
 
     fun clear() {
         currentPage?.onDetach()
