@@ -23,6 +23,7 @@ import androidx.startup.AppInitializer;
 import app.rive.runtime.kotlin.RiveInitializer;
 import top.mlyr.subscreen.presentation.HostPresentation;
 import top.mlyr.subscreen.presentation.RearDisplayStateMachine;
+import top.mlyr.subscreen.presentation.ServicePage;
 import top.mlyr.subscreen.service.overlaypage.Charging;
 
 public class SubScreenService extends Service {
@@ -32,10 +33,7 @@ public class SubScreenService extends Service {
     private static final int NOTIFY_ID = 1;
     private static final String PREFS_NAME = "subdashboard";
     private static final String KEY_GESTURE_ENABLED = "gesture_enabled";
-    private static final String GESTURE_CHANNEL_ID = "subdashboard_gesture";
-    private static final int GESTURE_NOTIFY_ID = 2;
     private static final String ACTION_GESTURE_STATE = "top.mlyr.subscreen.GESTURE_STATE_CHANGED";
-    private static int gestureNotifySeq = 0;
     private static HostPresentation presentation;
     private static SubScreenService instance;
 
@@ -151,6 +149,7 @@ public class SubScreenService extends Service {
 
     private void sendKeeperBinder() {
         Intent i = new Intent("top.mlyr.subscreen.REGISTER_KEEPER");
+        i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
         i.putExtra("enable", true);
         android.os.Bundle extras = new android.os.Bundle();
         extras.putBinder("binder", new android.os.Binder());
@@ -161,14 +160,15 @@ public class SubScreenService extends Service {
     /** Tells system_server's hook whether to capture rear touch events. */
     private void sendGestureCaptureBroadcast(boolean enable) {
         Intent i = new Intent("top.mlyr.subscreen.GESTURE_CAPTURE");
+        i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
         i.putExtra("enable", enable);
         sendBroadcast(i);
     }
 
     /**
      * Single authority for the gesture toggle. Persists the state, applies it
-     * to the state machine + hook, updates the status notification, and
-     * announces the change so the Compose UI (if open) stays in sync.
+     * to the state machine + hook, and announces the change so the Compose UI
+     * (if open) stays in sync.
      * Called from the UI switch and from the notification quick-toggle.
      */
     private void applyGestureState(boolean on) {
@@ -182,11 +182,10 @@ public class SubScreenService extends Service {
             new Handler(Looper.getMainLooper())
                     .postDelayed(() -> sendGestureCaptureBroadcast(true), 3000);
         }
-        showGestureNotification(on);
         sendGestureStateBroadcast(on);
     }
 
-    /** Silent restore at service start; only notifies when gesture is still ON. */
+    /** Silent restore at service start. */
     private void restoreGestureState() {
         boolean on = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
                 .getBoolean(KEY_GESTURE_ENABLED, false);
@@ -195,73 +194,45 @@ public class SubScreenService extends Service {
         if (on) {
             new Handler(Looper.getMainLooper())
                     .postDelayed(() -> sendGestureCaptureBroadcast(true), 3000);
-            showGestureNotification(true);
             sendGestureStateBroadcast(true);
         }
-    }
-
-    /**
-     * Status notification for gesture mode. When entering, pops a heads-up so
-     * the user glancing at the main screen notices (even if they double-tapped
-     * by accident). When leaving, shows an "开启手势" quick action; the same
-     * notification carries a "关闭手势" action while active.
-     */
-    private void showGestureNotification(boolean on) {
-        try {
-            NotificationManager nm = getSystemService(NotificationManager.class);
-            if (nm == null) return;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                NotificationChannel ch = new NotificationChannel(GESTURE_CHANNEL_ID,
-                        "背屏手势", NotificationManager.IMPORTANCE_HIGH);
-                ch.setDescription("背屏手势模式状态与快捷开关");
-                nm.createNotificationChannel(ch);
-            }
-
-            Notification.Builder b = new Notification.Builder(this, GESTURE_CHANNEL_ID)
-                    .setSmallIcon(android.R.drawable.ic_menu_view)
-                    .setPriority(Notification.PRIORITY_HIGH)
-                    .setCategory(Notification.CATEGORY_STATUS)
-                    .setDefaults(Notification.DEFAULT_ALL)
-                    .setContentTitle(on ? "背屏手势已开启" : "背屏手势已关闭")
-                    .setContentText(on
-                            ? "双击背屏可退出手势模式"
-                            : "双击背屏可再次进入手势模式");
-
-            if (on) {
-                b.addAction(new Notification.Action.Builder(
-                        android.graphics.drawable.Icon.createWithResource(
-                                this, android.R.drawable.ic_menu_view),
-                        "关闭手势", gestureTogglePendingIntent(false)).build());
-            } else {
-                b.addAction(new Notification.Action.Builder(
-                        android.graphics.drawable.Icon.createWithResource(
-                                this, android.R.drawable.ic_menu_view),
-                        "开启手势", gestureTogglePendingIntent(true)).build());
-            }
-
-            // notify() on an already-posted id only updates silently — it never
-            // re-alerts as a heads-up. Use a fresh id each state change (and
-            // cancel the previous) so every entry/exit pops a floating banner.
-            int id = GESTURE_NOTIFY_ID + (++gestureNotifySeq);
-            if (gestureNotifySeq > 1) nm.cancel(id - 1);
-            nm.notify(id, b.build());
-        } catch (Throwable t) {
-            Log.w(TAG, "showGestureNotification failed: " + t.getMessage());
-        }
-    }
-
-    private PendingIntent gestureTogglePendingIntent(boolean on) {
-        Intent i = new Intent(this, SubScreenService.class);
-        i.putExtra("gesture", on);
-        return PendingIntent.getService(this, on ? 20 : 21, i,
-                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
     /** Broadcasts the current gesture state so MainActivity can sync its switch. */
     private void sendGestureStateBroadcast(boolean on) {
         try {
-            sendBroadcast(new Intent(ACTION_GESTURE_STATE).putExtra("enabled", on));
+            Intent i = new Intent(ACTION_GESTURE_STATE);
+            i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+            i.putExtra("enabled", on);
+            sendBroadcast(i);
         } catch (Throwable ignored) {}
+    }
+
+    /**
+     * Business request: wake the rear display and show a service page
+     * (default: home/Desktop page). Routed into the state machine as an
+     * internal ServiceRequest event; never talks to the hook directly.
+     */
+    public static void requestServiceOn() {
+        requestServiceOn(null);
+    }
+
+    public static void requestServiceOn(ServicePage page) {
+        SubScreenService s = instance;
+        if (s == null || s.stateMachine == null) return;
+        s.stateMachine.requestServiceOn(page);
+    }
+
+    /**
+     * Business request: collapse all content and fall into the black-screen
+     * state. If the user is present and the gesture service is enabled the
+     * display stays powered (GESTURE_MODE, visually identical to OFF);
+     * otherwise it is powered off (OFF).
+     */
+    public static void requestServiceOff() {
+        SubScreenService s = instance;
+        if (s == null || s.stateMachine == null) return;
+        s.stateMachine.requestServiceOff();
     }
 
     private void initStateMachine() {

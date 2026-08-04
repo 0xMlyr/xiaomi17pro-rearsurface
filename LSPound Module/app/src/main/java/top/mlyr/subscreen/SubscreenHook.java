@@ -15,6 +15,7 @@ public class SubscreenHook implements IXposedHookLoadPackage {
     private static final String TAG = "SubscreenHook";
     private static ClassLoader sysCl;   // system_server classloader, set in handleLoadPackage
     private static Object cachedPms;
+    private static volatile Object cachedBinderService; // PMS$BinderService ref (WAKE/SLEEP hot path)
     private static boolean receiverRegistered;
     private static android.content.Context serviceCtx;
     private static volatile String cachedState = "OFF";
@@ -1472,6 +1473,7 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                             Log.d(TAG, "GET_BRIGHTNESS: no replyTo, falling back to broadcast");
                             android.content.Intent ri = new android.content.Intent(
                                     "top.mlyr.subscreen.CURRENT_BRIGHTNESS");
+                            ri.addFlags(android.content.Intent.FLAG_RECEIVER_FOREGROUND);
                             ri.putExtra("value", val);
                             c.sendBroadcast(ri);
                         }
@@ -1487,10 +1489,14 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                             return;
                         }
                         try {
-                            java.lang.reflect.Field bsf = cachedPms.getClass()
-                                    .getDeclaredField("mBinderService");
-                            bsf.setAccessible(true);
-                            Object bs = bsf.get(cachedPms);
+                            Object bs = cachedBinderService;
+                            if (bs == null) {
+                                java.lang.reflect.Field bsf = cachedPms.getClass()
+                                        .getDeclaredField("mBinderService");
+                                bsf.setAccessible(true);
+                                bs = bsf.get(cachedPms);
+                                cachedBinderService = bs;
+                            }
                             Log.d(TAG, action + ": mBinderService obtained, class="
                                     + (bs != null ? bs.getClass().getName() : "NULL"));
 

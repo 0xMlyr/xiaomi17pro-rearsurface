@@ -58,8 +58,8 @@
     <string name="config_gesture_invert_y_desc">翻转上下滑动方向</string>
     <string name="config_touch_log_title">实时触摸日志</string>
     <string name="config_touch_log_desc">查看背屏触摸事件</string>
-    <string name="config_to_sleep">ToSleep</string>
-    <string name="config_wake_up">WakeUp</string>
+    <string name="config_to_sleep">快捷息屏</string>
+    <string name="config_wake_up">快捷亮屏</string>
     <string name="config_touch_log_hint">开启背屏手势后，在背屏上滑动以捕获触摸事件</string>
     <string name="config_touch_log_retain_hint">仅保留最近 128 条日志</string>
 

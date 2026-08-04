@@ -195,6 +195,7 @@ fun ConfigScreen(
     // 同步初始状态到服务/Hook
     LaunchedEffect(Unit) {
         val i = Intent("top.mlyr.subscreen.COVER_BLOCK")
+        i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
         i.putExtra("block", coverBlock)
         context.sendBroadcast(i)
 
@@ -271,9 +272,11 @@ fun ConfigScreen(
                                     onCheckedChange = {
                                         autoBrightness = it
                                         val bi = Intent("top.mlyr.subscreen.AUTO_BRIGHTNESS")
+                                        bi.addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
                                         bi.putExtra("enable", it)
                                         context.sendBroadcast(bi)
                                         val gi = Intent("top.mlyr.subscreen.GET_BRIGHTNESS")
+                                        gi.addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
                                         gi.putExtra("replyTo", messenger)
                                         gi.putExtra("requestId", requestIdCounter.incrementAndGet())
                                         context.sendBroadcast(gi)
@@ -307,10 +310,13 @@ fun ConfigScreen(
                                     onValueChange = {
                                         if (!wakeFired) {
                                             wakeFired = true
-                                            context.sendBroadcast(Intent("top.mlyr.subscreen.EVENT_USER_DOUBLE_CLICK"))
+                                            val w = Intent("top.mlyr.subscreen.EVENT_USER_DOUBLE_CLICK")
+                                            w.addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+                                            context.sendBroadcast(w)
                                         }
                                         brightness = it
                                         val i = Intent("top.mlyr.subscreen.BRIGHTNESS")
+                                        i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
                                         i.putExtra("value", it)
                                         context.sendBroadcast(i)
                                     },
@@ -366,6 +372,7 @@ fun ConfigScreen(
                                         coverBlock = it
                                         prefsManager.putBoolean("cover_block", it)
                                         val i = Intent("top.mlyr.subscreen.COVER_BLOCK")
+                                        i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
                                         i.putExtra("block", it)
                                         context.sendBroadcast(i)
                                     }
@@ -383,18 +390,14 @@ fun ConfigScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Button(
-                            onClick = {
-                                context.sendBroadcast(Intent("top.mlyr.subscreen.EVENT_USER_DOUBLE_CLICK"))
-                            },
+                            onClick = { SubScreenService.requestServiceOff() },
                             modifier = Modifier.weight(1f),
                         ) {
                             Icon(imageVector = AppIcons.Power, contentDescription = null)
                             Text(context.getString(R.string.config_to_sleep))
                         }
                         Button(
-                            onClick = {
-                                context.sendBroadcast(Intent("top.mlyr.subscreen.EVENT_USER_DOUBLE_CLICK"))
-                            },
+                            onClick = { SubScreenService.requestServiceOn() },
                             modifier = Modifier.weight(1f),
                         ) {
                             Icon(imageVector = AppIcons.LightMode, contentDescription = null)
@@ -705,6 +708,7 @@ private fun sendGestureConfig(
     invertY: Boolean
 ) {
     val i = Intent("top.mlyr.subscreen.GESTURE_CONFIG")
+    i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
     i.putExtra("gain", gain)
     i.putExtra("invertX", invertX)
     i.putExtra("invertY", invertY)
