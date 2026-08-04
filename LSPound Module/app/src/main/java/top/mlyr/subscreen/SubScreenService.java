@@ -35,11 +35,18 @@ public class SubScreenService extends Service {
     private static final String KEY_GESTURE_ENABLED = "gesture_enabled";
     private static final String KEY_KEEP_AWAKE = "keep_awake";
     private static final String ACTION_GESTURE_STATE = "top.mlyr.subscreen.GESTURE_STATE_CHANGED";
+    private static final String ACTION_KEEPER_LINKED = "top.mlyr.subscreen.KEEPER_LINKED";
+    private static final String ACTION_REQUEST_KEEPER = "top.mlyr.subscreen.REQUEST_KEEPER";
     private static HostPresentation presentation;
     private static SubScreenService instance;
 
     private RearDisplayStateMachine stateMachine;
     private KeyguardManager keyguardManager;
+
+    /** Keep-alive binder sent to system_server's hook (kernel-level death callback). */
+    private android.os.Binder keeperBinder;
+    private boolean keeperLinked;
+    private int keeperResendAttempt;
 
     /** Relays UserDoubleClick events intercepted from system_server. */
     private final BroadcastReceiver userDoubleClickReceiver = new BroadcastReceiver() {
@@ -108,6 +115,24 @@ public class SubScreenService extends Service {
         }
     };
 
+    /**
+     * Stops keeper re-registration once the hook confirms the link, and
+     * re-registers when the hook asks for it (its receiver may register long
+     * after this service starts — that single-shot handshake used to be lost).
+     */
+    private final BroadcastReceiver keeperAckReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            String action = intent.getAction();
+            if (ACTION_KEEPER_LINKED.equals(action)) {
+                keeperLinked = true;
+            } else if (ACTION_REQUEST_KEEPER.equals(action)) {
+                keeperResendAttempt = 0;   // give the reply the same bounded retries
+                sendKeeperBinder();
+            }
+        }
+    };
+
     @Override
     public void onCreate() {
         super.onCreate();
@@ -149,16 +174,37 @@ public class SubScreenService extends Service {
                 new IntentFilter(Intent.ACTION_USER_PRESENT), RECEIVER_EXPORTED);
         registerReceiver(screenOffReceiver,
                 new IntentFilter(Intent.ACTION_SCREEN_OFF), RECEIVER_EXPORTED);
+        IntentFilter keeperAckFilter = new IntentFilter();
+        keeperAckFilter.addAction(ACTION_KEEPER_LINKED);
+        keeperAckFilter.addAction(ACTION_REQUEST_KEEPER);
+        registerReceiver(keeperAckReceiver, keeperAckFilter, RECEIVER_EXPORTED);
     }
 
+    /**
+     * Registers the kernel-level keep-alive binder with system_server's hook.
+     *
+     * Re-sent on a bounded schedule (1s/3s/8s) until the hook confirms with
+     * KEEPER_LINKED, because the hook's receiver only registers after the first
+     * back-screen power event — a single-shot send fired before that is silently
+     * dropped and the whole death-callback keep-alive is lost. Re-uses one Binder
+     * instance so repeated sends re-register the same kernel proxy (idempotent
+     * on the hook side: linkKeeper unlinks the previous one first).
+     */
     private void sendKeeperBinder() {
+        if (keeperBinder == null) keeperBinder = new android.os.Binder();
         Intent i = new Intent("top.mlyr.subscreen.REGISTER_KEEPER");
         i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
         i.putExtra("enable", true);
         android.os.Bundle extras = new android.os.Bundle();
-        extras.putBinder("binder", new android.os.Binder());
+        extras.putBinder("binder", keeperBinder);
         i.putExtras(extras);
         sendBroadcast(i);
+        if (!keeperLinked && keeperResendAttempt < 3) {
+            keeperResendAttempt++;
+            final long delay = keeperResendAttempt == 1 ? 1000L
+                    : keeperResendAttempt == 2 ? 3000L : 8000L;
+            new Handler(Looper.getMainLooper()).postDelayed(this::sendKeeperBinder, delay);
+        }
     }
 
     /** Tells system_server's hook whether to capture rear touch events. */
@@ -304,6 +350,7 @@ public class SubScreenService extends Service {
         try { unregisterReceiver(userDoubleClickReceiver); } catch (Throwable ignored) {}
         try { unregisterReceiver(userPresentReceiver); } catch (Throwable ignored) {}
         try { unregisterReceiver(screenOffReceiver); } catch (Throwable ignored) {}
+        try { unregisterReceiver(keeperAckReceiver); } catch (Throwable ignored) {}
         if (presentation != null) {
             presentation.dismiss();
             presentation = null;

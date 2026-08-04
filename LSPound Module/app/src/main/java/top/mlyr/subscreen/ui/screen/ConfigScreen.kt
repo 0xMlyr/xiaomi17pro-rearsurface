@@ -34,6 +34,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -178,11 +179,15 @@ fun ConfigScreen(
     var showNavModePicker by remember { mutableStateOf(false) }
 
     val requestIdCounter = remember { AtomicInteger(0) }
+    // Only the newest GET_BRIGHTNESS reply may update the slider: out-of-order
+    // replies from rapid auto-brightness toggles would otherwise show stale values.
+    var lastRequestId by remember { mutableIntStateOf(0) }
     val handler = remember {
         object : Handler(Looper.getMainLooper()) {
             override fun handleMessage(msg: Message) {
                 when (msg.what) {
                     1 -> {
+                        if (msg.arg1 != lastRequestId) return
                         val v = msg.data.getFloat("brightness", 0.5f)
                         if (v in 0f..1f) brightness = v
                     }
@@ -277,8 +282,10 @@ fun ConfigScreen(
                                         context.sendBroadcast(bi)
                                         val gi = Intent("top.mlyr.subscreen.GET_BRIGHTNESS")
                                         gi.addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+                                        val reqId = requestIdCounter.incrementAndGet()
+                                        lastRequestId = reqId
                                         gi.putExtra("replyTo", messenger)
-                                        gi.putExtra("requestId", requestIdCounter.incrementAndGet())
+                                        gi.putExtra("requestId", reqId)
                                         context.sendBroadcast(gi)
                                     }
                                 )

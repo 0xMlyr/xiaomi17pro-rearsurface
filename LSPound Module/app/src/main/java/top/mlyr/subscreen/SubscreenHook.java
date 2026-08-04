@@ -1380,6 +1380,7 @@ public class SubscreenHook implements IXposedHookLoadPackage {
             keeperCtx = new java.lang.ref.WeakReference<>(ctx);
             Log.i(TAG, "KEEPER: linkToDeath OK");
             XposedBridge.log("SubscreenHook: KEEPER linked");
+            sendKeeperLinked(ctx);
         } catch (Throwable t) {
             // RemoteException / DeadObjectException: 进程正在死亡或已经死亡
             Log.w(TAG, "KEEPER: linkToDeath FAILED (dying/dead): " + t.getClass().getSimpleName());
@@ -1387,6 +1388,16 @@ public class SubscreenHook implements IXposedHookLoadPackage {
             keeperBinder = null;
             startApk(ctx);
         }
+    }
+
+    /** ACK to the app process: the death callback is now registered (stops its resends). */
+    private static void sendKeeperLinked(android.content.Context ctx) {
+        try {
+            android.content.Intent i = new android.content.Intent(
+                    "top.mlyr.subscreen.KEEPER_LINKED");
+            i.addFlags(android.content.Intent.FLAG_RECEIVER_FOREGROUND);
+            ctx.sendBroadcast(i);
+        } catch (Throwable ignored) {}
     }
 
     private static void unlinkKeeper() {
@@ -1600,7 +1611,17 @@ public class SubscreenHook implements IXposedHookLoadPackage {
                     }
                 }
             }, filter, android.content.Context.RECEIVER_EXPORTED);
-            Log.i(TAG, "registerCommandReceiver: SUCCESS — 9 actions registered");
+            Log.i(TAG, "registerCommandReceiver: SUCCESS — 11 actions registered");
+            // Pull the app's keeper binder: this receiver may register well after
+            // the app process started, when its single-shot REGISTER_KEEPER was
+            // already dropped. Ask it to (re)send so the death callback is linked
+            // even without the app's own bounded resends.
+            try {
+                android.content.Intent ri = new android.content.Intent(
+                        "top.mlyr.subscreen.REQUEST_KEEPER");
+                ri.addFlags(android.content.Intent.FLAG_RECEIVER_FOREGROUND);
+                ctx.sendBroadcast(ri);
+            } catch (Throwable ignored) {}
         } catch (Throwable t) {
             Log.e(TAG, "registerCommandReceiver FAILED: " + t.getClass().getSimpleName()
                     + " " + t.getMessage());

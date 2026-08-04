@@ -47,15 +47,20 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 private val MainScreenOrder = listOf("home", "config", "about")
 
 class MainActivity : ComponentActivity() {
+    // v9.2: tab state lives at Activity level so both cold start (onCreate) and
+    // warm start (onNewIntent via singleTop, from the hijacked "妙想背屏" entry)
+    // can switch the current screen.
+    private val currentScreenState = mutableStateOf("home")
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         startForegroundService(Intent(this, SubScreenService::class.java))
 
-        val prefsManager = applicationContext.getPrefsManager()
-        // v9.2: launched from the hijacked "妙想背屏" settings entry → open config tab.
-        val launchTab = intent.getStringExtra("open_tab")
+        currentScreenState.value = intent.getStringExtra("open_tab")
             ?.takeIf { it in MainScreenOrder } ?: "home"
+
+        val prefsManager = applicationContext.getPrefsManager()
 
         setContent {
             var themeModeValue by remember {
@@ -74,7 +79,7 @@ class MainActivity : ComponentActivity() {
                     )
                 )
             }
-            var currentScreen by remember { mutableStateOf(launchTab) }
+            var currentScreen by currentScreenState
             var navBarVisible by remember { mutableStateOf(false) }
 
             LaunchedEffect(Unit) {
@@ -212,5 +217,13 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra("open_tab")
+            ?.takeIf { it in MainScreenOrder }
+            ?.let { currentScreenState.value = it }
     }
 }

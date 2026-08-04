@@ -1,8 +1,6 @@
 package top.mlyr.subscreen.service.overlaypage
 
 import android.content.Context
-import android.os.Handler
-import android.os.Looper
 import android.view.Display
 import android.view.Gravity
 import android.view.View
@@ -18,8 +16,7 @@ import top.mlyr.subscreencenter.R
  */
 class Launch : OverlayPage("launch") {
 
-    private val handler = Handler(Looper.getMainLooper())
-    private var listenerRegistered = false
+    private var listener: RiveFileController.Listener? = null
 
     override fun createView(context: Context, display: Display): View {
         val lp = FrameLayout.LayoutParams(570, 90).apply {
@@ -27,62 +24,50 @@ class Launch : OverlayPage("launch") {
             topMargin = (10 * context.resources.displayMetrics.density).toInt()
         }
 
+        // setRiveResource on a raw resource loads synchronously: on return the
+        // controller already has its file + active artboard set up, so the text
+        // listener can be registered right away — no polling for readiness needed.
         val view = RiveAnimationView(context).apply {
             setRiveResource(R.raw.launch, autoplay = true)
             layoutParams = lp
         }
 
-        var attempts = 0
-        val waitCtrl = object : Runnable {
-            override fun run() {
-                val ctrl = view.controller
-                if (ctrl != null) {
-                    registerListener(view)
-                } else if (attempts++ < 100) {
-                    handler.postDelayed(this, 50)
-                }
-            }
-        }
-        handler.post(waitCtrl)
-
-        return view
-    }
-
-    private fun registerListener(view: RiveAnimationView) {
-        if (listenerRegistered) return
-        listenerRegistered = true
-        view.registerListener(object : RiveFileController.Listener {
-            private var textSet = false
-
-            override fun notifyPlay(playable: PlayableInstance) {
-                if (!textSet) {
-                    textSet = true
-                    setText(view)
-                }
-            }
-            override fun notifyAdvance(elapsed: Float) {
-                if (!textSet) {
-                    textSet = true
-                    setText(view)
+        var textSet = false
+        val l = object : RiveFileController.Listener {
+            private fun setOnce() {
+                if (textSet) return
+                textSet = true
+                try {
+                    view.setTextRunValue("status", "背屏")
+                } catch (_: Throwable) {
+                    textSet = false
                 }
             }
 
+            override fun notifyPlay(playable: PlayableInstance) = setOnce()
+            override fun notifyAdvance(elapsed: Float) = setOnce()
             override fun notifyPause(playable: PlayableInstance) {}
             override fun notifyStop(playable: PlayableInstance) {}
             override fun notifyLoop(playable: PlayableInstance) {}
-            override fun notifyStateChanged(inputName: String, value: String) {}
-        })
-    }
+            override fun notifyStateChanged(stateMachineName: String, stateName: String) {}
+        }
+        try { view.registerListener(l) } catch (_: Throwable) {}
+        listener = l
 
-    private fun setText(view: RiveAnimationView) {
-        try {
-            view.setTextRunValue("status", "背屏")
-        } catch (_: Throwable) {}
+        return view
     }
 
     override fun onDismiss(view: View) {
         val rv = view as? RiveAnimationView ?: return
         try { rv.stop() } catch (_: Throwable) {}
-        try { rv.controller?.release() } catch (_: Throwable) {}
+        listener?.let {
+            try { rv.unregisterListener(it) } catch (_: Throwable) {}
+        }
+        listener = null
+        // No manual controller.release() here: it would race Rive's own
+        // reference counting (renderer holds +1 while the view is still
+        // attached, so a release inside onDismiss could trip its
+        // `require(!isActive)` guard). Rive's RiveViewLifecycleObserver
+        // (on Presentation DESTROYED) and renderer dispose own the lifecycle.
     }
 }
