@@ -1,9 +1,14 @@
 package top.mlyr.rearsurface
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -15,8 +20,13 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -28,9 +38,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import kotlinx.coroutines.delay
 import top.mlyr.rearsurface.ui.components.motion.ArtVisibilityMotion
 import top.mlyr.rearsurface.ui.components.navigation.RearNavigationBar
 import top.mlyr.rearsurface.ui.config.ConfigKeys
@@ -41,10 +57,17 @@ import top.mlyr.rearsurface.ui.screen.ConfigScreen
 import top.mlyr.rearsurface.ui.screen.HomeScreen
 import top.mlyr.rearsurface.ui.theme.AppTheme
 import top.mlyr.rearsurface.ui.theme.AppThemeMode
+import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private val MainScreenOrder = listOf("home", "config", "about")
+
+/** 首启引导是否已展示过的持久化键。 */
+private const val KEY_FIRST_LAUNCH_DONE = "first_launch_done"
 
 class MainActivity : ComponentActivity() {
     // v9.2: tab state lives at Activity level so both cold start (onCreate) and
@@ -81,6 +104,34 @@ class MainActivity : ComponentActivity() {
             }
             var currentScreen by currentScreenState
             var navBarVisible by remember { mutableStateOf(false) }
+
+            // ── 首启引导：通知权限授权 + 首次使用提示 ───────────────
+            var showWelcome by remember {
+                mutableStateOf(!prefsManager.getBoolean(KEY_FIRST_LAUNCH_DONE, false))
+            }
+            var countdown by remember { mutableIntStateOf(5) }
+            val closeEnabled = countdown == 0
+            var needsNotifPermission by remember {
+                mutableStateOf(
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                        PackageManager.PERMISSION_GRANTED
+                )
+            }
+            val notifPermissionLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { granted ->
+                needsNotifPermission = !granted
+            }
+
+            LaunchedEffect(showWelcome) {
+                if (!showWelcome) return@LaunchedEffect
+                countdown = 5
+                while (countdown > 0) {
+                    delay(1000)
+                    countdown--
+                }
+            }
 
             LaunchedEffect(Unit) {
                 navBarVisible = true
@@ -215,6 +266,20 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+                if (showWelcome) {
+                    FirstLaunchDialog(
+                        closeEnabled = closeEnabled,
+                        countdown = countdown,
+                        needsPermission = needsNotifPermission,
+                        onGrantPermission = {
+                            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        },
+                        onDismiss = {
+                            prefsManager.putBoolean(KEY_FIRST_LAUNCH_DONE, true)
+                            showWelcome = false
+                        },
+                    )
+                }
             }
         }
     }
@@ -225,5 +290,67 @@ class MainActivity : ComponentActivity() {
         intent.getStringExtra("open_tab")
             ?.takeIf { it in MainScreenOrder }
             ?.let { currentScreenState.value = it }
+    }
+}
+
+/**
+ * 首启引导弹窗：引导授权通知权限 + 首次使用提示。
+ * 仅首次启动显示一次；关闭按钮 5s 倒计时后可用。
+ */
+@Composable
+private fun FirstLaunchDialog(
+    closeEnabled: Boolean,
+    countdown: Int,
+    needsPermission: Boolean,
+    onGrantPermission: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = { if (closeEnabled) onDismiss() },
+        properties = DialogProperties(
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false,
+        ),
+    ) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.welcome_title),
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MiuixTheme.colorScheme.onBackground,
+                )
+                Text(
+                    text = stringResource(R.string.welcome_tips),
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+                if (needsPermission) {
+                    Button(
+                        onClick = onGrantPermission,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(stringResource(R.string.welcome_grant))
+                    }
+                }
+                TextButton(
+                    text = if (closeEnabled) {
+                        stringResource(R.string.welcome_start)
+                    } else {
+                        stringResource(R.string.welcome_close_countdown, countdown)
+                    },
+                    onClick = onDismiss,
+                    enabled = closeEnabled,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
     }
 }

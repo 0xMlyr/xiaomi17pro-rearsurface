@@ -445,10 +445,10 @@ private fun AboutRootContent(
                             colors = BlurColors(
                                 blendColors = visualTokens.logoBlendColors,
                             ),
-                            contentBlendMode = BlendMode.DstIn,
+                            contentBlendMode = BlendMode.DstOut,
                             enabled = true,
                         ),
-                    painter = painterResource(R.drawable.ic_launcher),
+                    painter = painterResource(R.drawable.ic_logo_mask),
                     contentDescription = null,
                 )
             }
