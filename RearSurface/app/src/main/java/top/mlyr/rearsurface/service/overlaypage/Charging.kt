@@ -51,11 +51,11 @@ class Charging(private val batteryPct: Int) : OverlayPage("charging") {
                 }
             }
 
-            override fun notifyPlay(playable: PlayableInstance) = setOnce()
+            override fun notifyPlay(animation: PlayableInstance) = setOnce()
             override fun notifyAdvance(elapsed: Float) = setOnce()
-            override fun notifyPause(playable: PlayableInstance) {}
-            override fun notifyStop(playable: PlayableInstance) {}
-            override fun notifyLoop(playable: PlayableInstance) {}
+            override fun notifyPause(animation: PlayableInstance) {}
+            override fun notifyStop(animation: PlayableInstance) {}
+            override fun notifyLoop(animation: PlayableInstance) {}
             override fun notifyStateChanged(stateMachineName: String, stateName: String) {}
         }
         try { view.registerListener(l) } catch (_: Throwable) {}

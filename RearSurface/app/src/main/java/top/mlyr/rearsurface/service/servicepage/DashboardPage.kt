@@ -198,10 +198,10 @@ class DashboardPage : ServicePage("dashboard") {
             var line: String?
             while (r.readLine().also { line = it } != null) {
                 when {
-                    memTotal == 0L && line!!.startsWith("MemTotal:") -> memTotal = parseKb(line!!)
-                    memAvail == 0L && line!!.startsWith("MemAvailable:") -> memAvail = parseKb(line!!)
-                    swapTotal == 0L && line!!.startsWith("SwapTotal:") -> swapTotal = parseKb(line!!)
-                    swapFree == 0L && line!!.startsWith("SwapFree:") -> swapFree = parseKb(line!!)
+                    memTotal == 0L && line!!.startsWith("MemTotal:") -> memTotal = parseKb(line)
+                    memAvail == 0L && line!!.startsWith("MemAvailable:") -> memAvail = parseKb(line)
+                    swapTotal == 0L && line!!.startsWith("SwapTotal:") -> swapTotal = parseKb(line)
+                    swapFree == 0L && line!!.startsWith("SwapFree:") -> swapFree = parseKb(line)
                 }
             }
             r.close()

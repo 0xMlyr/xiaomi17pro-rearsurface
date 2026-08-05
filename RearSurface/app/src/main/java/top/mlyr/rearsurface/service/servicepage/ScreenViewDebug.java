@@ -32,7 +32,8 @@ public class ScreenViewDebug extends ServicePage {
     @Override
     public View createView(Context ctx, Display display) {
         Rect bounds = new Rect();
-        display.getRectSize(bounds);
+        Display.Mode mode = display.getMode();
+        bounds.set(0, 0, mode.getPhysicalWidth(), mode.getPhysicalHeight());
         int w = bounds.width();
         int h = bounds.height();
 

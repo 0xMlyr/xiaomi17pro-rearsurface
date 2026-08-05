@@ -9,12 +9,10 @@ import de.robv.android.xposed.XposedBridge;
 
 /**
  * Shared helpers for all LSPosed entry classes.
- *
  * The core primitive is {@link #retry(String, String, ClassLoader, Runnable)}:
  * installs a hook unit with bounded, asynchronous retries. It never blocks the
  * caller (first attempt runs inline, subsequent attempts are posted to the main
  * looper) and never throws — a failed unit only degrades itself.
- *
  * Contract: one retry unit == exactly one {@code findAndHookMethod}. This keeps
  * retries idempotent: a unit that throws did not install anything, so re-running
  * it can never double-hook.
@@ -31,6 +29,8 @@ public final class HookUtil {
      * Treated as retryable, never as a hard failure.
      */
     public static final class NotReadyException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
         public NotReadyException(String message) {
             super(message);
         }

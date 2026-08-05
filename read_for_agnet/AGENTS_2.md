@@ -1,0 +1,13 @@
+重要信息：
+
+编译构建需显式指定JAVA HOME
+$env:JAVA_HOME = "C:\Users\Ramitd\jdk-21"
+.\gradlew.bat installDebug --no-configuration-cache
+
+adb目标设备为 ffe270c8 the Xiaomi 17 Pro
+
+若没有对应详细许可，严禁对github云端代码执行推送、修改、删除或写入等操作，github云端代码仅可只读
+
+“仅做讨论”的含义为：此次对话不要对工作区文件实施修改，仅讨论或分析相关问题
+
+read for agent的md文件均为只写模式记录，故历史设计或记录可能有误或与当前不符，应综合当前状态和功能，务实判断。

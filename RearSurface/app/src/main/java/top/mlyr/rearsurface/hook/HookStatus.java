@@ -16,17 +16,14 @@ import java.util.Map;
  * Persists per-hook-point install status into Settings.Secure so the app process
  * (which runs its own classloader and can never see the hooks' statics) can render
  * a hook-status card.
- *
  * Storage: one Settings.Secure key per process (system_server vs settings), so two
  * processes never race on the same key. Each report updates the in-process map and
  * schedules a coalesced, retrying persist.
- *
  * Boot note: the system_server reports happen inside handleLoadPackage, when the
  * SettingsProvider binder may not be ready yet — a single-shot write there is
  * silently dropped. Persist therefore retries with backoff, and
  * {@link #flush(String)} provides a guaranteed-late write once the receiver
  * (and thus a ready provider) exists.
- *
  * Value format: {@code tag=state[:reason];tag=state;...}
  *   state ∈ {ok, err, retry, pending}
  */

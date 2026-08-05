@@ -1,5 +1,6 @@
 package top.mlyr.rearsurface.hook;
 
+import android.annotation.SuppressLint;
 import android.util.Log;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
@@ -621,7 +622,10 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
                     serviceCtx.getSystemService(android.content.Context.DISPLAY_SERVICE);
             if (dm != null) {
                 android.view.Display d = dm.getDisplay(0);
-                if (d != null) d.getRealSize(mainSizePx);
+                if (d != null) {
+                    android.view.Display.Mode mode = d.getMode();
+                    mainSizePx.set(mode.getPhysicalWidth(), mode.getPhysicalHeight());
+                }
             }
         } catch (Throwable ignored) {}
     }
@@ -1185,6 +1189,13 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
         }
     };
 
+    /**
+     * NewApi: uses Intent#getParcelableExtra(String, Class) (API 33+). This hook
+     * only executes inside system_server on the target device (Android 16 / API 36),
+     * so the newer overload is always available at runtime; minSdk 31 is an APK-level
+     * constraint that never applies to the injected hook path.
+     */
+    @SuppressLint("NewApi")
     private static void registerCommandReceiver() {
         Log.i(TAG, "registerCommandReceiver: START");
         try {
@@ -1249,7 +1260,8 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
                         float val = getRearBrightness();
                         Log.d(TAG, "RECV GET_BRIGHTNESS query result=" + val);
 
-                        android.os.Messenger replyTo = intent.getParcelableExtra("replyTo");
+                        android.os.Messenger replyTo =
+                                intent.getParcelableExtra("replyTo", android.os.Messenger.class);
                         if (replyTo != null) {
                             int requestId = intent.getIntExtra("requestId", 0);
                             try {
