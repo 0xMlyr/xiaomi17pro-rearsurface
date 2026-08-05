@@ -1,4 +1,4 @@
-# SubDashboard — Xiaomi 17 Pro 背屏控制模块
+# RearSurface — Xiaomi 17 Pro 背屏控制模块
 
 基于 LSPosed 的 Xiaomi 17 Pro 背屏完全控制系统。绕过系统权限壁垒，将背屏从官方封闭生态中解放为可自由编程的副显示屏。
 
@@ -165,7 +165,7 @@ $env:JAVA_HOME = "C:\Users\Ramitd\jdk-21"
 LSPosed Manager 中启用模块，作用域勾选 **android**（system_server）与 **com.android.settings**。首次安装或 Hook 代码（`hook/` 下文件、`xposed_init`）修改后需完全重启手机。仅 App 层变更只需：
 
 ```
-adb shell "am force-stop top.mlyr.subscreencenter; am start -n top.mlyr.subscreencenter/top.mlyr.subscreen.MainActivity"
+adb shell "am force-stop top.mlyr.rearsurface; am start -n top.mlyr.rearsurface/top.mlyr.rearsurface.MainActivity"
 ```
 
 ---
@@ -194,7 +194,7 @@ adb shell "am force-stop top.mlyr.subscreencenter; am start -n top.mlyr.subscree
 ## 项目结构
 
 ```
-LSPound Module/app/src/main/java/top/mlyr/subscreen/
+RearSurface/app/src/main/java/top/mlyr/rearsurface/
 ├── hook/
 │   ├── SettingsHook.java           ← 注入 com.android.settings（入口改名/重定向）
 │   ├── SystemServiceHook.java      ← 注入 system_server（权限/电源/保活/手势）

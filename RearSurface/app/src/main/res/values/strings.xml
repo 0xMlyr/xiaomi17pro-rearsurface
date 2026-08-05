@@ -1,0 +1,74 @@
+<resources>
+    <string name="app_name">RearSurface</string>
+    <string name="app_name_full">RearSurface - Xiaomi 17 Pro 副屏控制</string>
+
+    <!-- Theme -->
+    <string name="module_theme_mode_miuix_system">跟随系统</string>
+    <string name="module_theme_mode_miuix_light">Miuix 浅色</string>
+    <string name="module_theme_mode_miuix_dark">Miuix 深色</string>
+
+    <!-- Home -->
+    <string name="home_navigation">主页</string>
+    <string name="configuration_navigation">设置</string>
+    <string name="about_navigation">关于</string>
+    <string name="home_status_working">模块工作正常</string>
+    <string name="home_status_inactive">模块未激活</string>
+    <string name="home_working_version">版本 %1$s (r%2$d)</string>
+    <string name="home_root_warning_title">未检测到 Root 权限</string>
+    <string name="home_root_warning_desc">部分功能需要 Root 权限，请确保已授予</string>
+    <string name="home_update_warning_title">检测到新版本</string>
+    <string name="home_update_warning_desc">当前 %1$s，最新 %2$s，点击前往更新</string>
+    <string name="status_card">状态</string>
+    <string name="module_not_activated">未激活</string>
+    <string name="module_is_activated">已激活</string>
+    <string name="module_version_label">模块版本</string>
+    <string name="home_status_channel">发布渠道</string>
+    <string name="home_update_current">当前提交</string>
+    <string name="home_update_latest">最新提交</string>
+    <string name="home_update_checking">检测中…</string>
+    <string name="home_update_unknown">未知</string>
+
+    <!-- Config -->
+    <string name="config_group_rear_power">背屏电源</string>
+    <string name="config_group_other">其它设置</string>
+    <string name="config_group_gesture">背屏手势（Beta）</string>
+    <string name="config_group_protection">进程保护</string>
+    <string name="config_group_debug">调试</string>
+    <string name="config_theme_mode_title">主题模式</string>
+    <string name="config_theme_mode_desc">选择界面主题</string>
+    <string name="config_navbar_mode_title">导航栏样式</string>
+    <string name="config_navbar_mode_desc">选择底部导航栏样式</string>
+    <string name="config_auto_brightness_title">自动亮度</string>
+    <string name="config_auto_brightness_desc">开启背屏自动亮度调节</string>
+    <string name="config_brightness_title">背屏亮度</string>
+    <string name="config_brightness_desc">手动调节背屏亮度</string>
+    <string name="config_keep_awake_title">保持唤醒</string>
+    <string name="config_keep_awake_desc">禁用背屏超时息屏（建议关闭）</string>
+    <string name="config_cover_block_title">禁用背屏保护</string>
+    <string name="config_cover_block_desc">使背屏在主屏全屏状态下可用</string>
+    <string name="config_official_subscreen_screenshot_title">背屏截屏（官方）</string>
+    <string name="config_official_subscreen_screenshot_desc">打开系统自带的背屏截屏设置</string>
+    <string name="config_gesture_title">背屏手势</string>
+    <string name="config_gesture_desc">将背屏作为主屏触控板</string>
+    <string name="config_gesture_tips">可能导致误触；可能增加耗电；\n建议开启开发者选项指针位置显示后使用。</string>
+    <string name="config_gesture_gain_title">映射增益</string>
+    <string name="config_gesture_gain_desc">背屏滑动距离映射到主屏的倍率</string>
+    <string name="config_gesture_invert_x_title">左右映射翻转</string>
+    <string name="config_gesture_invert_x_desc">翻转左右滑动方向</string>
+    <string name="config_gesture_invert_y_title">上下映射翻转</string>
+    <string name="config_gesture_invert_y_desc">翻转上下滑动方向</string>
+    <string name="config_to_sleep">快捷息屏</string>
+    <string name="config_wake_up">快捷亮屏</string>
+
+    <!-- Hook status (debug) -->
+    <string name="config_hook_status_title">注入状态</string>
+    <string name="config_hook_status_empty">暂无状态（模块尚未上报）</string>
+
+    <!-- About -->
+    <string name="device_name">设备型号</string>
+    <string name="android_version">系统版本</string>
+    <string name="os_version">OS 版本</string>
+    <string name="credits_github_title">GitHub 仓库</string>
+    <string name="credits_github_desc">项目源码与问题反馈</string>
+    <string name="developer_build">开发版</string>
+</resources>
