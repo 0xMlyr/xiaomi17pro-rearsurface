@@ -946,7 +946,6 @@ Column(modifier = Modifier.weight(1f)) {
                                         )
                                     }
                                 }
-                                // 鐘舵€佸浐瀹氳创鍙崇紭
                                 Text(
                                     text = when (e.state) {
                                         HookStatus.STATE_OK -> "installed"

@@ -16,6 +16,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.provider.Settings;
 import android.util.Log;
 import android.view.Display;
 
@@ -25,6 +26,7 @@ import top.mlyr.rearsurface.presentation.HostPresentation;
 import top.mlyr.rearsurface.presentation.RearDisplayStateMachine;
 import top.mlyr.rearsurface.presentation.ServicePage;
 import top.mlyr.rearsurface.service.overlaypage.Charging;
+import top.mlyr.rearsurface.service.servicepage.LaunchPage;
 
 public class SubScreenService extends Service {
 
@@ -41,6 +43,13 @@ public class SubScreenService extends Service {
 
     private RearDisplayStateMachine stateMachine;
     private KeyguardManager keyguardManager;
+
+    /** True during the launch/facade phase: business overlays swallowed, gesture deferred. */
+    private volatile boolean launching = false;
+
+    /** Auto-brightness toggle captured before the launch page boosted the display. */
+    private boolean launchOriginalAutoBrightness = true;
+    private boolean launchAutoBrightnessCaptured = false;
 
     /** Keep-alive binder sent to system_server's hook (kernel-level death callback). */
     private android.os.Binder keeperBinder;
@@ -79,6 +88,12 @@ public class SubScreenService extends Service {
             }
 
             if (charging && !wasCharging && stateMachine != null) {
+                // Facade-first: while the LaunchPage is playing, business overlays
+                // are silently swallowed (not deferred, not re-fired).
+                if (launching) {
+                    wasCharging = charging;
+                    return;
+                }
                 int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
                 int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
                 int pct = (level >= 0 && scale > 0) ? (level * 100) / scale : 50;
@@ -148,21 +163,32 @@ public class SubScreenService extends Service {
         startForeground(NOTIFY_ID, buildNotification());
         keyguardManager = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
         initStateMachine();
-        // Restore persisted gesture state (survives process death / keeper pull-up).
-        // Silent when off so a plain restart doesn't pop a notification; when on,
-        // keep the status notification so the user always knows gesture mode is active.
-        restoreGestureState();
+        // Facade-first startup: the LaunchPage is the front door and strictly
+        // precedes all business content. While launching, business overlays are
+        // silently swallowed and gesture activation is deferred to finishLaunch()
+        // (called by LaunchPage on completion, with a watchdog fallback).
+        launching = true;
         // Restore the user's keep-awake preference onto the new Presentation window
         // (the flag itself lives on the window and is lost on recreation).
         restoreKeepAwake();
-        // Startup launch animation (also fires on keeper pull-up).
-        // 2s delay: let Rive + Presentation fully initialize to avoid a stuck frame.
+        // Startup launch animation (also fires on keeper pull-up). Once the
+        // Presentation window and render pipeline are attached (~1s), show the
+        // full-screen branded LaunchPage — it plays a 5s fade-in / flowing-light
+        // / fade-out sequence, then self-transitions to the desktop page.
         new Handler(Looper.getMainLooper()).postDelayed(() -> {
             if (stateMachine != null) {
-                stateMachine.transition(new RearDisplayStateMachine.Event.OverlayRequest(
-                        new top.mlyr.rearsurface.service.overlaypage.Launch(), 3000L));
+                // Hard pre-playback logic: force the rear display on, disable auto
+                // brightness and push brightness to max so the launch page plays
+                // at full brightness. The original auto-brightness toggle is
+                // captured here and restored in finishLaunch().
+                prepareLaunchHardLogic();
+                stateMachine.requestServiceOn(new LaunchPage());
             }
-        }, 2000);
+        }, 1000);
+        // Watchdog: if the LaunchPage is torn down early (user double-tap during
+        // the launch, screen-off, ...), onLaunchFinished never fires — guarantee
+        // deferred business still activates shortly after the nominal end.
+        new Handler(Looper.getMainLooper()).postDelayed(this::finishLaunch, 7000);
         // Binder keep-alive is always on: the back-screen service must stay resident,
         // so the kernel-level death callback is registered unconditionally.
         sendKeeperBinder();
@@ -214,6 +240,51 @@ public class SubScreenService extends Service {
         sendBroadcast(i);
     }
 
+    /** Asks system_server's hook to toggle the rear display auto-brightness. */
+    private void sendAutoBrightness(boolean enable) {
+        Intent i = new Intent("top.mlyr.rearsurface.AUTO_BRIGHTNESS");
+        i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+        i.putExtra("enable", enable);
+        sendBroadcast(i);
+    }
+
+    /** Asks system_server's hook to set the rear display brightness (0.0~1.0). */
+    private void sendBrightness(float value) {
+        Intent i = new Intent("top.mlyr.rearsurface.BRIGHTNESS");
+        i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+        i.putExtra("value", value);
+        sendBroadcast(i);
+    }
+
+    /** Reads the rear display auto-brightness toggle (readable by normal apps). */
+    private boolean readAutoBrightness() {
+        try {
+            return Settings.Secure.getInt(getContentResolver(),
+                    "sub_display_screen_brightness_mode", 1) == 1;
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    /**
+     * Pre-playback hard logic for the launch page:
+     *   1. wake the rear display (explicit; requestServiceOn also wakes it),
+     *   2. capture the original auto-brightness toggle,
+     *   3. force auto brightness off (otherwise the manual max won't stick),
+     *   4. push brightness to maximum.
+     * The toggle is restored to its original value in finishLaunch().
+     */
+    private void prepareLaunchHardLogic() {
+        sendBroadcast(new Intent("top.mlyr.rearsurface.WAKE")
+                .addFlags(Intent.FLAG_RECEIVER_FOREGROUND));
+        launchOriginalAutoBrightness = readAutoBrightness();
+        launchAutoBrightnessCaptured = true;
+        Log.i(TAG, "LAUNCH_HARD: wake + autoBrightness=" + launchOriginalAutoBrightness
+                + " -> off, brightness -> 1.0");
+        sendAutoBrightness(false);
+        sendBrightness(1.0f);
+    }
+
     /**
      * Single authority for the gesture toggle. Persists the state, applies it
      * to the state machine + hook, and announces the change so the Compose UI
@@ -233,7 +304,44 @@ public class SubScreenService extends Service {
         }
     }
 
-    /** Silent restore at service start. */
+    /** Called by LaunchPage when its sequence completes: business activation begins. */
+    public static void onLaunchFinished() {
+        SubScreenService s = instance;
+        if (s == null) return;
+        s.finishLaunch();
+    }
+
+    /**
+     * Ends the launch/facade phase and activates the business that was deferred
+     * while the LaunchPage was playing (currently: the persisted gesture state).
+     * Idempotent — also reached by the startup watchdog when the LaunchPage is
+     * torn down early (user double-tap, screen-off) and never calls onLaunchFinished().
+     */
+    private void finishLaunch() {
+        if (!launching) return;
+        launching = false;
+        Log.i(TAG, "launch phase finished, activating deferred business");
+        restoreLaunchBrightnessState();
+        restoreGestureState();
+    }
+
+    /**
+     * Restores the rear display to its pre-launch brightness state before the
+     * desktop page takes over:
+     *   - auto brightness was ON  → restore the toggle (system recomputes brightness)
+     *   - auto brightness was OFF → set manual brightness to 0.5 instead of
+     *     leaving the launch's forced 1.0, then restore the toggle to OFF.
+     */
+    private void restoreLaunchBrightnessState() {
+        if (!launchAutoBrightnessCaptured) return;
+        launchAutoBrightnessCaptured = false;
+        if (!launchOriginalAutoBrightness) {
+            sendBrightness(0.5f);
+        }
+        sendAutoBrightness(launchOriginalAutoBrightness);
+    }
+
+    /** Silent restore of the persisted gesture state (deferred until after the launch page). */
     private void restoreGestureState() {
         boolean on = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
                 .getBoolean(KEY_GESTURE_ENABLED, false);
@@ -333,6 +441,12 @@ public class SubScreenService extends Service {
     @Override
     public void onDestroy() {
         instance = null;
+        // Best-effort: if the service is destroyed mid-launch, don't leave the
+        // rear display stuck at auto-brightness-off + max brightness.
+        if (launching && launchAutoBrightnessCaptured) {
+            launching = false;
+            restoreLaunchBrightnessState();
+        }
         try { unregisterReceiver(batteryReceiver); } catch (Throwable ignored) {}
         try { unregisterReceiver(userDoubleClickReceiver); } catch (Throwable ignored) {}
         try { unregisterReceiver(userPresentReceiver); } catch (Throwable ignored) {}

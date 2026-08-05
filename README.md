@@ -39,7 +39,7 @@
 |---|---|
 | DesktopPage（默认）| Jetpack Compose Canvas 点阵时钟，HH:mm，白 + 橙双色 |
 | DashboardPage | 系统监控：CPU 负载、温度、RAM/Swap、公网 IP，实时刷新 |
-| Charging（Overlay）| Rive 充电动画，插电时 4 秒自动显示，电量百分比实时文字注入 |
+| Charging（Overlay）| Rive 充电动画，插电时 4 秒自动显示；电量百分比 / 充电状态文字仅在 Overlay `createView` 时注入一次，不实时刷新（既定设计） |
 
 ### 主屏控制面板 (Compose UI)
 
