@@ -10,9 +10,13 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Log
 import org.json.JSONObject
+import top.mlyr.rearsurface.R
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 
 /**
  * Builds wallpaper packs on disk from a content URI (image/video) or a
@@ -34,24 +38,25 @@ object WallpaperImporter {
      * parsed pack, or null on failure (partial directories are cleaned up).
      */
     fun importMedia(context: Context, baseDir: File, uri: Uri): WallpaperPack? {
-        val id = genId()
-        val dir = File(baseDir, id)
+        // The wallpaper name IS its folder name (Unicode/Chinese supported);
+        // derive a sensible default from the file's display name, deduped.
+        val name = uniqueName(baseDir, defaultName(context, uri))
+        val dir = File(baseDir, name)
         if (!dir.mkdirs()) {
-            Log.w(TAG, "importMedia: mkdirs failed id=$id base=$baseDir")
+            Log.w(TAG, "importMedia: mkdirs failed name=$name base=$baseDir")
             return null
         }
         File(dir, "assets").mkdirs()
         try {
             val mime = context.contentResolver.getType(uri)
             val isImage = mime == null || mime.startsWith("image/")
-            Log.i(TAG, "importMedia: id=$id mime=$mime isImage=$isImage uri=$uri")
+            Log.i(TAG, "importMedia: name=$name mime=$mime isImage=$isImage uri=$uri")
             val dest = File(dir, if (isImage) "assets/source.jpg" else "assets/source.mp4")
             if (!copyStream(context, uri, dest)) {
                 Log.w(TAG, "importMedia: copyStream FAILED uri=$uri")
                 return cleanup(dir)
             }
             Log.i(TAG, "importMedia: copied size=" + dest.length() + " to " + dest.path)
-            val name = displayName(context, uri) ?: id
             if (isImage) {
                 reencodeImage(dest)
                 Log.i(TAG, "importMedia: reencoded size=" + dest.length())
@@ -62,7 +67,7 @@ object WallpaperImporter {
                 Log.i(TAG, "importMedia: thumb exists=" + File(dir, "thumb.jpg").isFile)
             }
             writeManifest(
-                dir, id, name,
+                dir, name, name,
                 if (isImage) WallpaperType.IMAGE else WallpaperType.VIDEO,
                 "assets/" + dest.name
             )
@@ -89,6 +94,74 @@ object WallpaperImporter {
             null
         } finally {
             staging.delete()
+        }
+    }
+
+    /**
+     * Rewrites a pack's display parameters into its manifest. No source
+     * processing — the transform is applied at render time.
+     */
+    fun updateManifestTransform(
+        dir: File,
+        fit: FitMode,
+        scale: Float,
+        rotationDeg: Float,
+        tx: Float,
+        ty: Float,
+        fillColor: Int
+    ): Boolean {
+        return try {
+            val mf = File(dir, "manifest.json")
+            val json = JSONObject(mf.readText())
+            json.put("fit", if (fit == FitMode.CONTAIN) "contain" else "cover")
+            json.put("fillColor", WallpaperColors.toHex(fillColor))
+            json.put(
+                "transform",
+                JSONObject()
+                    .put("scale", scale.toDouble())
+                    .put("rotation", rotationDeg.toDouble())
+                    .put("tx", tx.toDouble())
+                    .put("ty", ty.toDouble())
+            )
+            mf.writeText(json.toString(2), Charsets.UTF_8)
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "updateManifestTransform failed: " + t.message)
+            false
+        }
+    }
+
+    /** Exports a pack directory as a zip to a SAF content [uri]. */
+    fun exportZip(dir: File, uri: Uri, context: Context): Boolean {
+        return try {
+            val out = context.contentResolver.openOutputStream(uri) ?: return false
+            ZipOutputStream(BufferedOutputStream(out)).use { zos ->
+                dir.walkTopDown().filter { it.isFile }.forEach { f ->
+                    val rel = f.relativeTo(dir).path.replace(File.separatorChar, '/')
+                    zos.putNextEntry(ZipEntry(rel))
+                    f.inputStream().use { it.copyTo(zos) }
+                    zos.closeEntry()
+                }
+            }
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "exportZip failed: " + t.message)
+            false
+        }
+    }
+
+    /** Rewrites a pack's identity (id + name) into its manifest, after a rename. */
+    fun updateManifestIdentity(dir: File, id: String, name: String): Boolean {
+        return try {
+            val mf = File(dir, "manifest.json")
+            val json = JSONObject(mf.readText())
+            json.put("id", id)
+            json.put("name", name)
+            mf.writeText(json.toString(2), Charsets.UTF_8)
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "updateManifestIdentity failed: " + t.message)
+            false
         }
     }
 
@@ -129,8 +202,10 @@ object WallpaperImporter {
                 .bufferedReader(Charsets.UTF_8)
                 .use { it.readText() }
             val json = JSONObject(manifestText)
-            val id = json.optString("id").takeIf { it.isNotEmpty() && WallpaperPack.ID_REGEX.matches(it) }
-                ?: throw IllegalArgumentException("bad pack id")
+            // The pack identity is its folder name (Unicode/Chinese supported).
+            val rawId = json.optString("id").ifBlank { json.optString("name") }
+            if (rawId.isBlank()) throw IllegalArgumentException("bad pack id")
+            val id = WallpaperPack.sanitizeName(rawId)
             val typeStr = json.optString("type")
 
             val dir = File(baseDir, id)
@@ -328,9 +403,24 @@ object WallpaperImporter {
 
     // ── Utils ──────────────────────────────────────────────────────
 
-    private fun genId(): String = "pack_" + java.lang.Long.toUnsignedString(
-        System.currentTimeMillis(), 36
-    )
+    /** Default wallpaper name from the file's display name (extension stripped). */
+    private fun defaultName(context: Context, uri: Uri): String {
+        val display = displayName(context, uri)
+        val base = if (display != null) display.substringBeforeLast('.', display).trim() else ""
+        val fallback = context.getString(R.string.wallpaper_default_name)
+        return WallpaperPack.sanitizeName(base).ifEmpty { fallback }
+    }
+
+    /** Ensures a unique folder name by appending a counter on collision. */
+    private fun uniqueName(baseDir: File, name: String): String {
+        var candidate = name
+        var i = 1
+        while (File(baseDir, candidate).exists()) {
+            candidate = "$name$i"
+            i++
+        }
+        return candidate
+    }
 
     private fun copyStream(context: Context, uri: Uri, dest: File): Boolean {
         return try {

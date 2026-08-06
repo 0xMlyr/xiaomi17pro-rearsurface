@@ -41,6 +41,9 @@ object WallpaperRepository {
         if (initialized) return
         context = appContext.applicationContext
         initialized = true
+        // Drop the legacy internal storage: all packs now live in the
+        // app-specific external files dir (getExternalFilesDir).
+        runCatching { File(context!!.filesDir, "wallpapers").deleteRecursively() }
         _activeId.value = prefs().getString(KEY_ACTIVE, DEFAULT_PACK_ID) ?: DEFAULT_PACK_ID
         refresh()
         Log.i(TAG, "init: active=" + _activeId.value + " packs=" + _packs.value.size)
@@ -49,7 +52,15 @@ object WallpaperRepository {
     private fun prefs(): android.content.SharedPreferences =
         context!!.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    private fun baseDir(): File = File(context!!.filesDir, "wallpapers")
+    /**
+     * App-specific external files dir:
+     * /storage/emulated/0/Android/data/<pkg>/files/wallpapers/
+     * User-accessible on this device (MIUI file manager / root / MTP), follows
+     * scoped-storage convention, needs no storage permission, and is
+     * auto-cleaned on uninstall.
+     */
+    private fun baseDir(): File =
+        context!!.getExternalFilesDir("wallpapers") ?: File(context!!.filesDir, "wallpapers")
 
     /** Re-scans disk packs and recomputes the active pack. */
     fun refresh() {
@@ -101,32 +112,102 @@ object WallpaperRepository {
         )
     }
 
-    /** Imports a single image/video; auto-selects it on success. */
-    fun importMedia(uri: Uri): Boolean {
-        val ctx = context ?: return false
+    /**
+     * Imports a single image/video and returns the new pack (not auto-selected —
+     * the caller decides, e.g. opening the image editor first).
+     */
+    fun importMedia(uri: Uri): WallpaperPack? {
+        val ctx = context ?: return null
         val pack = WallpaperImporter.importMedia(ctx, baseDir(), uri)
         if (pack == null) {
             Log.w(TAG, "importMedia: FAILED uri=$uri")
-            return false
+            return null
         }
         Log.i(TAG, "importMedia: OK id=" + pack.id + " type=" + pack.type + " name=" + pack.name)
         refresh()
-        setActive(pack.id)
-        return true
+        return pack
     }
 
-    /** Imports a resource-pack zip; auto-selects it on success. */
-    fun importZip(uri: Uri): Boolean {
-        val ctx = context ?: return false
+    /** Imports a resource-pack zip and returns the new pack. */
+    fun importZip(uri: Uri): WallpaperPack? {
+        val ctx = context ?: return null
         val pack = WallpaperImporter.importZip(ctx, baseDir(), uri)
         if (pack == null) {
             Log.w(TAG, "importZip: FAILED uri=$uri")
-            return false
+            return null
         }
         Log.i(TAG, "importZip: OK id=" + pack.id + " type=" + pack.type)
         refresh()
-        setActive(pack.id)
-        return true
+        return pack
+    }
+
+    /** Persists edited display parameters into the pack's manifest. */
+    fun updateTransform(
+        id: String,
+        fit: FitMode,
+        scale: Float,
+        rotationDeg: Float,
+        tx: Float,
+        ty: Float,
+        fillColor: Int
+    ): Boolean {
+        val dir = _packs.value.firstOrNull { it.id == id }?.baseDir ?: return false
+        val ok = WallpaperImporter.updateManifestTransform(dir, fit, scale, rotationDeg, tx, ty, fillColor)
+        if (ok) refresh()
+        return ok
+    }
+
+    /**
+     * Renames a pack: renames its folder (the folder name IS the wallpaper
+     * name, Unicode/Chinese supported) and rewrites the manifest id/name.
+     * Updates the active selection when the renamed pack was active.
+     *
+     * @return the new id, or null when the rename failed.
+     */
+    fun rename(id: String, newName: String): String? {
+        val pack = _packs.value.firstOrNull { it.id == id } ?: return null
+        val dir = pack.baseDir ?: return null
+        val safe = WallpaperPack.sanitizeName(newName)
+        if (safe.isEmpty() || safe == id) return id
+        if (_packs.value.any { it.id == safe }) return null
+        val newDir = File(baseDir(), safe)
+        if (newDir.exists()) return null
+        if (!dir.renameTo(newDir)) return null
+        if (!WallpaperImporter.updateManifestIdentity(newDir, safe, safe)) {
+            // Roll back the folder rename so the pack stays consistent.
+            newDir.renameTo(dir)
+            return null
+        }
+        val wasActive = _activeId.value == id
+        refresh()
+        if (wasActive) setActive(safe)
+        return safe
+    }
+
+    /**
+     * Editor save: rename (when the name changed) then persist the display
+     * parameters. @return the effective (possibly renamed) id, or null on failure.
+     */
+    fun savePack(
+        id: String,
+        newName: String,
+        fit: FitMode,
+        scale: Float,
+        rotationDeg: Float,
+        tx: Float,
+        ty: Float,
+        fillColor: Int
+    ): String? {
+        val safe = WallpaperPack.sanitizeName(newName)
+        val current = if (safe == id) id else rename(id, safe) ?: return null
+        return if (updateTransform(current, fit, scale, rotationDeg, tx, ty, fillColor)) current else null
+    }
+
+    /** Exports a pack directory as a zip to a SAF content [uri]. */
+    fun exportPack(id: String, uri: Uri): Boolean {
+        val ctx = context ?: return false
+        val dir = _packs.value.firstOrNull { it.id == id }?.baseDir ?: return false
+        return WallpaperImporter.exportZip(dir, uri, ctx)
     }
 
     /** Deletes a disk pack; falls back to the default when it was active. */

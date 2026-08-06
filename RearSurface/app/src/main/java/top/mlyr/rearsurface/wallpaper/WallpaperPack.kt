@@ -68,7 +68,28 @@ data class WallpaperPack(
     }
 
     companion object {
-        val ID_REGEX = Regex("[A-Za-z0-9._-]+")
+        /**
+         * Sanitizes a wallpaper name into a safe folder name / id. Any Unicode
+         * printable character is allowed (so Chinese names work); only path
+         * separators, control characters and the traversal sequence ".." are
+         * removed. Never returns empty.
+         */
+        fun sanitizeName(raw: String): String {
+            val sb = StringBuilder()
+            for (ch in raw.trim()) {
+                when {
+                    ch == '/' || ch == '\\' || ch == '\u0000' || Character.isISOControl(ch) ->
+                        sb.append('_')
+                    else -> sb.append(ch)
+                }
+            }
+            var s = sb.toString()
+            while (s.contains("..")) s = s.replace("..", "_")
+            s = s.trimEnd('.', ' ')
+            if (s.isEmpty()) s = "wallpaper"
+            if (s.length > 60) s = s.substring(0, 60)
+            return s
+        }
 
         /**
          * Parses a pack directory. A missing/malformed manifest yields a
@@ -80,9 +101,7 @@ data class WallpaperPack(
             if (!mf.isFile) return broken(dir)
             return try {
                 val json = JSONObject(mf.readText())
-                val id = json.optString("id").takeIf { it.isNotEmpty() && ID_REGEX.matches(it) }
-                    ?: dir.name.takeIf { ID_REGEX.matches(it) }
-                    ?: return broken(dir)
+                val id = sanitizeName(json.optString("id").ifEmpty { dir.name })
                 val type = when (json.optString("type")) {
                     "image" -> WallpaperType.IMAGE
                     "video" -> WallpaperType.VIDEO

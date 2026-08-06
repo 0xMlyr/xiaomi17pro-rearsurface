@@ -28,6 +28,8 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -58,6 +60,7 @@ import top.mlyr.rearsurface.R
 import top.mlyr.rearsurface.SubScreenService
 import top.mlyr.rearsurface.wallpaper.WallpaperPack
 import top.mlyr.rearsurface.wallpaper.WallpaperRepository
+import top.mlyr.rearsurface.wallpaper.WallpaperType
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Scaffold
@@ -82,16 +85,40 @@ fun HomeScreen(bottomInnerPadding: Dp = 0.dp) {
     val activeId by WallpaperRepository.activeId.collectAsState()
     var busy by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<WallpaperPack?>(null) }
+    var editingPack by remember { mutableStateOf<WallpaperPack?>(null) }
+    var pendingExport by remember { mutableStateOf<WallpaperPack?>(null) }
 
     val mediaPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        if (uri != null) startImport(context, scope, uri, zip = false) { busy = it }
+        if (uri != null) {
+            startImport(context, scope, uri, zip = false, onBusy = { busy = it }, onImageImported = { editingPack = it })
+        }
     }
     val zipPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
     ) { uri ->
-        if (uri != null) startImport(context, scope, uri, zip = true) { busy = it }
+        if (uri != null) {
+            startImport(context, scope, uri, zip = true, onBusy = { busy = it }, onImageImported = { editingPack = it })
+        }
+    }
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        val pack = pendingExport
+        pendingExport = null
+        if (uri != null && pack != null) {
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) { WallpaperRepository.exportPack(pack.id, uri) }
+                if (!ok) {
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.wallpaper_export_failed),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+        }
     }
 
     val importMedia = {
@@ -100,6 +127,20 @@ fun HomeScreen(bottomInnerPadding: Dp = 0.dp) {
         )
     }
     val importZip = { zipPicker.launch("application/zip") }
+
+    val onExport = { pack: WallpaperPack ->
+        pendingExport = pack
+        exportLauncher.launch(pack.name + ".zip")
+    }
+
+    if (editingPack != null) {
+        WallpaperEditorScreen(
+            pack = editingPack!!,
+            bottomInnerPadding = bottomInnerPadding,
+            onDone = { editingPack = null },
+        )
+        return
+    }
 
     Scaffold(
         topBar = { TopAppBar(title = stringResource(R.string.app_name)) },
@@ -138,6 +179,8 @@ fun HomeScreen(bottomInnerPadding: Dp = 0.dp) {
                                 WallpaperRepository.setActive(pack.id)
                                 if (!wasActive) SubScreenService.requestHomePage()
                             },
+                            onEdit = { editingPack = pack },
+                            onExport = { onExport(pack) },
                             onDelete = { pendingDelete = pack },
                             modifier = Modifier
                                 .fillMaxSize()
@@ -186,6 +229,8 @@ private fun WallpaperPreviewCard(
     pack: WallpaperPack,
     active: Boolean,
     onApply: () -> Unit,
+    onEdit: () -> Unit,
+    onExport: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -248,22 +293,52 @@ private fun WallpaperPreviewCard(
             }
         }
         if (!pack.isBuiltin) {
-            Box(
+            Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(12.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(Color.Black.copy(alpha = 0.5f))
-                    .clickable(onClick = onDelete)
-                    .padding(10.dp),
+                    .padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Image(
-                    imageVector = Icons.Rounded.Delete,
-                    contentDescription = stringResource(R.string.wallpaper_delete),
-                    colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(Color.White),
+                if (pack.type == WallpaperType.IMAGE) {
+                    ActionButton(
+                        icon = Icons.Rounded.Edit,
+                        contentDesc = stringResource(R.string.wallpaper_edit),
+                        onClick = onEdit,
+                    )
+                }
+                ActionButton(
+                    icon = Icons.Rounded.Share,
+                    contentDesc = stringResource(R.string.wallpaper_export),
+                    onClick = onExport,
+                )
+                ActionButton(
+                    icon = Icons.Rounded.Delete,
+                    contentDesc = stringResource(R.string.wallpaper_delete),
+                    onClick = onDelete,
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun ActionButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDesc: String,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(Color.Black.copy(alpha = 0.5f))
+            .clickable(onClick = onClick)
+            .padding(10.dp),
+    ) {
+        Image(
+            imageVector = icon,
+            contentDescription = contentDesc,
+            colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(Color.White),
+        )
     }
 }
 
@@ -384,28 +459,35 @@ private fun packThumbnail(pack: WallpaperPack): Bitmap? {
     return bmp
 }
 
-/** Runs an import off the main thread and applies it (with error feedback). */
+/**
+ * Runs an import off the main thread. A media-picked image opens the editor
+ * (onImageImported); everything else (video, zip pack) applies immediately.
+ */
 private fun startImport(
     context: Context,
     scope: CoroutineScope,
     uri: Uri,
     zip: Boolean,
     onBusy: (Boolean) -> Unit,
+    onImageImported: (WallpaperPack) -> Unit,
 ) {
     scope.launch {
         onBusy(true)
-        val ok = withContext(Dispatchers.IO) {
+        val pack = withContext(Dispatchers.IO) {
             if (zip) WallpaperRepository.importZip(uri) else WallpaperRepository.importMedia(uri)
         }
         onBusy(false)
-        if (ok) {
-            SubScreenService.requestHomePage()
-        } else {
+        if (pack == null) {
             Toast.makeText(
                 context,
                 context.getString(R.string.wallpaper_import_failed),
                 Toast.LENGTH_SHORT,
             ).show()
+        } else if (!zip && pack.type == WallpaperType.IMAGE) {
+            onImageImported(pack)
+        } else {
+            WallpaperRepository.setActive(pack.id)
+            SubScreenService.requestHomePage()
         }
     }
 }

@@ -89,6 +89,21 @@
     <string name="wallpaper_import_failed">导入失败</string>
     <string name="wallpaper_importing">导入中…</string>
 
+    <!-- Wallpaper editor (v11.2) -->
+    <string name="wallpaper_edit">编辑</string>
+    <string name="wallpaper_export">导出</string>
+    <string name="wallpaper_export_failed">导出失败</string>
+    <string name="wallpaper_editor_title">编辑壁纸</string>
+    <string name="wallpaper_editor_name_label">壁纸名称</string>
+    <string name="wallpaper_default_name">壁纸</string>
+    <string name="wallpaper_editor_hint">拖动移动 · 双指缩放 / 旋转</string>
+    <string name="wallpaper_editor_fit_cover">铺满</string>
+    <string name="wallpaper_editor_fit_contain">完整</string>
+    <string name="wallpaper_editor_fill">填充色</string>
+    <string name="wallpaper_editor_reset">重置</string>
+    <string name="wallpaper_editor_save">保存</string>
+    <string name="wallpaper_editor_save_failed">保存失败</string>
+
     <!-- First-launch welcome -->
     <string name="welcome_title">欢迎使用 RearSurface</string>
     <string name="welcome_tips">首次使用提示：\n· 双击背屏：唤醒 / 息屏切换\n· 插电：自动显示充电动画\n· 设置页：可开启「背屏手势」，将背屏用作主屏触控板\n\n请授权通知权限，后台服务状态提示才能正常显示。</string>
