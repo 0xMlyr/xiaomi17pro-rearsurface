@@ -81,6 +81,7 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
     private static final String ACTION_QR_START = "top.mlyr.rearsurface.QR_START";
     private static final String ACTION_QR_FRAME = "top.mlyr.rearsurface.QR_FRAME";
     private static final String ACTION_QR_STOP = "top.mlyr.rearsurface.QR_STOP";
+    private static volatile boolean qrScanEnabled = false;  // QR mirror master switch (App-controlled, default off)
     private static volatile boolean scanning;        // scanner currently active
     private static volatile boolean tracking;        // a QR is being mirrored (1fps)
     private static int qrMissCount;                  // consecutive no-QR passes while tracking
@@ -641,7 +642,7 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
 
     /** Starts/stops the scanner with the device unlock state. */
     private static void syncScanner() {
-        boolean want = isDeviceUnlocked();
+        boolean want = isDeviceUnlocked() && qrScanEnabled;
         if (want == scanning) return;
         scanning = want;
         if (want) {
@@ -1787,6 +1788,7 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
             filter.addAction("top.mlyr.rearsurface.COVER_BLOCK");
             filter.addAction("top.mlyr.rearsurface.GESTURE_CAPTURE");
             filter.addAction("top.mlyr.rearsurface.GESTURE_CONFIG");
+            filter.addAction("top.mlyr.rearsurface.QR_SCAN");
             filter.addAction("top.mlyr.rearsurface.POWER_SLEEP_CONSUMED");
 
             ctx.registerReceiver(new android.content.BroadcastReceiver() {
@@ -1899,6 +1901,14 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
                     }
                     if ("top.mlyr.rearsurface.GESTURE_CONFIG".equals(action)) {
                         applyGestureConfig(intent);
+                        return;
+                    }
+                    if ("top.mlyr.rearsurface.QR_SCAN".equals(action)) {
+                        qrScanEnabled = intent.getBooleanExtra("enable", false);
+                        Log.d(TAG, "QR_SCAN set to " + qrScanEnabled);
+                        // Re-evaluate immediately: a disable stops the scanner now
+                        // (and drops any live QR session via the locked branch).
+                        syncScanner();
                         return;
                     }
                     if ("top.mlyr.rearsurface.REGISTER_KEEPER".equals(action)) {

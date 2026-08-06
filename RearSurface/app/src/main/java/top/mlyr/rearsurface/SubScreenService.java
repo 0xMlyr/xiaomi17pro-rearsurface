@@ -46,6 +46,8 @@ public class SubScreenService extends Service {
     private static final String ACTION_QR_START = "top.mlyr.rearsurface.QR_START";
     private static final String ACTION_QR_FRAME = "top.mlyr.rearsurface.QR_FRAME";
     private static final String ACTION_QR_STOP = "top.mlyr.rearsurface.QR_STOP";
+    private static final String ACTION_QR_SCAN = "top.mlyr.rearsurface.QR_SCAN";
+    private static final String KEY_QR_SCAN_ENABLED = "qr_scan_enabled";
     private static HostPresentation presentation;
     private static SubScreenService instance;
 
@@ -229,6 +231,8 @@ public class SubScreenService extends Service {
         // Restore the user's keep-awake preference onto the new Presentation window
         // (the flag itself lives on the window and is lost on recreation).
         restoreKeepAwake();
+        // Sync the persisted QR mirror state to the scanner gate (default off).
+        restoreQrScanState();
         // Startup launch animation (also fires on keeper pull-up). Once the
         // Presentation window and render pipeline are attached (~1s), show the
         // full-screen branded LaunchPage — it plays a 5s fade-in / flowing-light
@@ -364,6 +368,45 @@ public class SubScreenService extends Service {
         if (on) {
             new Handler(Looper.getMainLooper())
                     .postDelayed(() -> sendGestureCaptureBroadcast(true), 3000);
+        }
+    }
+
+    /** Tells system_server's hook whether to run the QR scanner. */
+    private void sendQrScanBroadcast(boolean enable) {
+        Intent i = new Intent(ACTION_QR_SCAN);
+        i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+        i.putExtra("enable", enable);
+        sendBroadcast(i);
+    }
+
+    /**
+     * Single authority for the QR mirror toggle. Persists the state and pushes
+     * it to the scanner. Disabling also ends any live QR session locally as a
+     * defensive measure (independent of the scanner's own QR_STOP delivery).
+     */
+    private void applyQrScanState(boolean on) {
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .edit().putBoolean(KEY_QR_SCAN_ENABLED, on).apply();
+        if (!on && stateMachine != null) {
+            stateMachine.transition(RearDisplayStateMachine.Event.BusinessEnd.INSTANCE);
+        }
+        sendQrScanBroadcast(on);
+        // The system_server hook receiver registers ~2s after PMS capture;
+        // re-send once so an early toggle isn't lost.
+        if (on) {
+            new Handler(Looper.getMainLooper())
+                    .postDelayed(() -> sendQrScanBroadcast(true), 3000);
+        }
+    }
+
+    /** Silent restore of the persisted QR mirror state (scanner gate). */
+    private void restoreQrScanState() {
+        boolean on = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .getBoolean(KEY_QR_SCAN_ENABLED, false);
+        sendQrScanBroadcast(on);
+        if (on) {
+            new Handler(Looper.getMainLooper())
+                    .postDelayed(() -> sendQrScanBroadcast(true), 3000);
         }
     }
 
@@ -515,6 +558,9 @@ public class SubScreenService extends Service {
             }
             if (intent.hasExtra("gesture")) {
                 applyGestureState(intent.getBooleanExtra("gesture", false));
+            }
+            if (intent.hasExtra("qrScan")) {
+                applyQrScanState(intent.getBooleanExtra("qrScan", false));
             }
         }
         // The back-screen service must stay resident; keep-alive is always on.

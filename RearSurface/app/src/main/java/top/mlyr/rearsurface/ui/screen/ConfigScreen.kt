@@ -163,6 +163,7 @@ fun ConfigScreen(
     var gestureGain by remember { mutableStateOf(prefsManager.getFloat("gesture_gain", 2.5f)) }
     var gestureInvertX by remember { mutableStateOf(prefsManager.getBoolean("gesture_invert_x", false)) }
     var gestureInvertY by remember { mutableStateOf(prefsManager.getBoolean("gesture_invert_y", false)) }
+    var qrScanEnabled by remember { mutableStateOf(prefsManager.getBoolean("qr_scan_enabled", false)) }
 
     val themeModeValue = prefsManager.getInt(ConfigKeys.MODULE_THEME_MODE, AppThemeMode.default.value)
     var showThemePicker by remember { mutableStateOf(false) }
@@ -530,7 +531,65 @@ fun ConfigScreen(
             }
 
             item {
+                ArtRevealItem(visible = true, delayMillis = 160) {
+                    ConfigSectionTitle(text = context.getString(R.string.config_group_qr_mirror))
+                }
+            }
+
+            item {
                 ArtRevealItem(visible = true, delayMillis = 180) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        SuperCard(
+                            title = context.getString(R.string.config_qr_mirror_title),
+                            summary = context.getString(R.string.config_qr_mirror_desc),
+                            startAction = {
+                                Icon(imageVector = AppIcons.Sync, contentDescription = null)
+                            },
+                            endActions = {
+                                Switch(
+                                    checked = qrScanEnabled,
+                                    onCheckedChange = {
+                                        qrScanEnabled = it
+                                        prefsManager.putBoolean("qr_scan_enabled", it)
+                                        val i = Intent(context, SubScreenService::class.java)
+                                        i.putExtra("qrScan", it)
+                                        context.startService(i)
+                                    }
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+
+            if (qrScanEnabled) {
+                item {
+                    ArtRevealItem(visible = true, delayMillis = 190) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(SmoothRoundedCornerShape(12.dp))
+                                .background(Color(0xFF2A1215))
+                                .border(
+                                    width = 1.dp,
+                                    color = Color(0xFF8B3A3A),
+                                    shape = SmoothRoundedCornerShape(12.dp),
+                                )
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                        ) {
+                            Text(
+                                text = context.getString(R.string.config_qr_mirror_tips),
+                                color = Color(0xFFE8C9C9),
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp,
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                ArtRevealItem(visible = true, delayMillis = 200) {
                     ConfigSectionTitle(text = context.getString(R.string.config_group_other))
                 }
             }
