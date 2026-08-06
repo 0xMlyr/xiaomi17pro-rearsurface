@@ -32,6 +32,7 @@ import top.mlyr.rearsurface.presentation.ServicePage;
 import top.mlyr.rearsurface.service.overlaypage.Charging;
 import top.mlyr.rearsurface.service.servicepage.LaunchPage;
 import top.mlyr.rearsurface.service.servicepage.QRCodePage;
+import top.mlyr.rearsurface.wallpaper.WallpaperRepository;
 
 public class SubScreenService extends Service {
 
@@ -236,6 +237,7 @@ public class SubScreenService extends Service {
         }
         startForeground(NOTIFY_ID, buildNotification());
         keyguardManager = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
+        WallpaperRepository.INSTANCE.init(this);
         initStateMachine();
         // Facade-first startup: the LaunchPage is the front door and strictly
         // precedes all business content. While launching, business overlays are
@@ -525,6 +527,18 @@ public class SubScreenService extends Service {
         s.stateMachine.requestServiceOn(page);
     }
 
+    /**
+     * Requests the currently-selected wallpaper pack on the rear display.
+     * Used at the end of the launch facade and after a gallery selection.
+     */
+    public static void requestHomePage() {
+        SubScreenService s = instance;
+        if (s == null || s.stateMachine == null) return;
+        ServicePage page = WallpaperRepository.INSTANCE.activePackPage();
+        Log.i(TAG, "requestHomePage: page=" + page);
+        s.stateMachine.requestServiceOn(page);
+    }
+
     private void initStateMachine() {
         DisplayManager dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
         if (dm == null) return;
@@ -537,8 +551,9 @@ public class SubScreenService extends Service {
         presentation = new HostPresentation(this, rear);
         presentation.setup();
         // The state machine queries the live keyguard state at decision time.
+        // The home page renders the currently-selected wallpaper pack.
         stateMachine = new RearDisplayStateMachine(this, presentation,
-                d -> new top.mlyr.rearsurface.service.servicepage.DesktopPage(),
+                d -> WallpaperRepository.INSTANCE.activePackPage(),
                 () -> keyguardManager != null && !keyguardManager.isKeyguardLocked());
         presentation.setOnDisplayOffCallback(stateMachine::handleDisplayOff);
         // QR occupy brightness: the state machine notifies entry/exit of the

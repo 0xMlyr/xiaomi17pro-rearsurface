@@ -1,0 +1,126 @@
+package top.mlyr.rearsurface.wallpaper
+
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * One installed wallpaper resource pack.
+ *
+ * The canonical on-disk representation is a directory under
+ * `filesDir/wallpapers/<id>/` containing:
+ *
+ *   manifest.json   - this pack's contract (see [fromManifest])
+ *   assets/         - image/video source files (functional packs may have none)
+ *   thumb.jpg       - gallery thumbnail, generated at import time
+ *
+ * Built-in functional packs (e.g. the pixel clock) are constructed in code and
+ * have a null [baseDir]; disk packs are parsed from their manifest.
+ */
+data class WallpaperPack(
+    val id: String,
+    val name: String,
+    val version: Int = 1,
+    val type: WallpaperType,
+    /** Functional renderer key (e.g. "pixelclock"); null for image/video. */
+    val renderer: String? = null,
+    /** Relative asset path (e.g. "assets/source.jpg"); null for functional. */
+    val source: String? = null,
+    val fit: FitMode = FitMode.COVER,
+    val fillColor: Int = 0xFF000000.toInt(),
+    val scale: Float = 1f,
+    val rotationDeg: Float = 0f,
+    /** Translation in target-normalized units (fraction of target size). */
+    val tx: Float = 0f,
+    val ty: Float = 0f,
+    val loop: Boolean = true,
+    val muted: Boolean = true,
+    /** True when the manifest failed to parse or referenced assets are gone. */
+    val broken: Boolean = false,
+    /** On-disk pack directory; null for built-in packs. */
+    val baseDir: File? = null,
+    /** Raw JSON of the `params` object (functional pack configuration). */
+    val paramsJson: String? = null,
+) {
+    /** Parsed functional params; null when absent or malformed. */
+    fun params(): JSONObject? = paramsJson?.let {
+        try {
+            JSONObject(it)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    val isBuiltin: Boolean get() = baseDir == null
+
+    fun thumbFile(): File? = baseDir?.let { d ->
+        File(d, "thumb.jpg").takeIf { it.isFile }
+    }
+
+    /**
+     * Resolves a manifest asset path against the pack directory, rejecting
+     * absolute paths and `..` traversal.
+     */
+    fun resolveAsset(rel: String?): File? {
+        val dir = baseDir ?: return null
+        if (rel == null || rel.startsWith("/") || rel.contains("..")) return null
+        val f = File(dir, rel)
+        return f.takeIf { it.isFile }
+    }
+
+    companion object {
+        val ID_REGEX = Regex("[A-Za-z0-9._-]+")
+
+        /**
+         * Parses a pack directory. A missing/malformed manifest yields a
+         * [broken] pack that is still listed (so it can be deleted) but never
+         * applied.
+         */
+        fun fromManifest(dir: File): WallpaperPack {
+            val mf = File(dir, "manifest.json")
+            if (!mf.isFile) return broken(dir)
+            return try {
+                val json = JSONObject(mf.readText())
+                val id = json.optString("id").takeIf { it.isNotEmpty() && ID_REGEX.matches(it) }
+                    ?: dir.name.takeIf { ID_REGEX.matches(it) }
+                    ?: return broken(dir)
+                val type = when (json.optString("type")) {
+                    "image" -> WallpaperType.IMAGE
+                    "video" -> WallpaperType.VIDEO
+                    "functional" -> WallpaperType.FUNCTIONAL
+                    else -> return broken(dir)
+                }
+                val fit = if (json.optString("fit") == "contain") FitMode.CONTAIN else FitMode.COVER
+                val transform = json.optJSONObject("transform")
+                WallpaperPack(
+                    id = id,
+                    name = json.optString("name").ifEmpty { id },
+                    version = json.optInt("version", 1),
+                    type = type,
+                    renderer = json.optString("renderer").ifEmpty { null },
+                    source = json.optString("source").ifEmpty { null },
+                    fit = fit,
+                    fillColor = WallpaperColors.parse(json.optString("fillColor"), 0xFF000000.toInt()),
+                    scale = transform?.optDouble("scale", 1.0)?.toFloat() ?: 1f,
+                    rotationDeg = transform?.optDouble("rotation", 0.0)?.toFloat() ?: 0f,
+                    tx = transform?.optDouble("tx", 0.0)?.toFloat() ?: 0f,
+                    ty = transform?.optDouble("ty", 0.0)?.toFloat() ?: 0f,
+                    loop = json.optBoolean("loop", true),
+                    muted = json.optBoolean("muted", true),
+                    broken = false,
+                    baseDir = dir,
+                    paramsJson = json.optJSONObject("params")?.toString(),
+                )
+            } catch (_: Throwable) {
+                broken(dir)
+            }
+        }
+
+        private fun broken(dir: File) = WallpaperPack(
+            id = dir.name,
+            name = dir.name,
+            type = WallpaperType.IMAGE,
+            broken = true,
+            baseDir = dir,
+        )
+    }
+}

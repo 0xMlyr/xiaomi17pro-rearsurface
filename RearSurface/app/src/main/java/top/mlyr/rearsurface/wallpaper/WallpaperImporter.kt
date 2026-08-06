@@ -1,0 +1,378 @@
+package top.mlyr.rearsurface.wallpaper
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Log
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.util.zip.ZipFile
+
+/**
+ * Builds wallpaper packs on disk from a content URI (image/video) or a
+ * resource-pack zip. Both paths converge on the canonical directory layout
+ * (`manifest.json` + `assets/` + `thumb.jpg`) under `filesDir/wallpapers/<id>/`.
+ */
+object WallpaperImporter {
+
+    private const val TAG = "WallpaperImporter"
+    private const val MAX_RENDER_DIM = 1808
+    private const val THUMB_WIDTH = 640
+    private const val MAX_MEDIA_BYTES = 512L * 1024 * 1024
+    private const val MAX_ZIP_BYTES = 100L * 1024 * 1024
+    private const val MAX_ZIP_ENTRIES = 512
+
+    /**
+     * Imports a single image or video from a content [uri] into [baseDir].
+     * Runs on the caller's thread (call from a background thread). Returns the
+     * parsed pack, or null on failure (partial directories are cleaned up).
+     */
+    fun importMedia(context: Context, baseDir: File, uri: Uri): WallpaperPack? {
+        val id = genId()
+        val dir = File(baseDir, id)
+        if (!dir.mkdirs()) {
+            Log.w(TAG, "importMedia: mkdirs failed id=$id base=$baseDir")
+            return null
+        }
+        File(dir, "assets").mkdirs()
+        try {
+            val mime = context.contentResolver.getType(uri)
+            val isImage = mime == null || mime.startsWith("image/")
+            Log.i(TAG, "importMedia: id=$id mime=$mime isImage=$isImage uri=$uri")
+            val dest = File(dir, if (isImage) "assets/source.jpg" else "assets/source.mp4")
+            if (!copyStream(context, uri, dest)) {
+                Log.w(TAG, "importMedia: copyStream FAILED uri=$uri")
+                return cleanup(dir)
+            }
+            Log.i(TAG, "importMedia: copied size=" + dest.length() + " to " + dest.path)
+            val name = displayName(context, uri) ?: id
+            if (isImage) {
+                reencodeImage(dest)
+                Log.i(TAG, "importMedia: reencoded size=" + dest.length())
+                makeImageThumb(dest, File(dir, "thumb.jpg"))
+                Log.i(TAG, "importMedia: thumb exists=" + File(dir, "thumb.jpg").isFile)
+            } else {
+                makeVideoThumb(dest, File(dir, "thumb.jpg"))
+                Log.i(TAG, "importMedia: thumb exists=" + File(dir, "thumb.jpg").isFile)
+            }
+            writeManifest(
+                dir, id, name,
+                if (isImage) WallpaperType.IMAGE else WallpaperType.VIDEO,
+                "assets/" + dest.name
+            )
+            Log.i(TAG, "importMedia: manifest written, dir=" + dir.list()?.contentToString())
+            return WallpaperPack.fromManifest(dir)
+        } catch (t: Throwable) {
+            Log.w(TAG, "importMedia failed: " + t.message)
+            return cleanup(dir)
+        }
+    }
+
+    /**
+     * Imports a resource-pack zip from a content [uri]. The zip must contain a
+     * root-level manifest.json; every entry path is validated against
+     * traversal, total size and entry-count caps before extraction.
+     */
+    fun importZip(context: Context, baseDir: File, uri: Uri): WallpaperPack? {
+        val staging = File(baseDir, "staging_${System.currentTimeMillis()}.zip")
+        if (!copyStream(context, uri, staging)) return null
+        return try {
+            extractZip(staging, baseDir)
+        } catch (t: Throwable) {
+            Log.w(TAG, "importZip failed: " + t.message)
+            null
+        } finally {
+            staging.delete()
+        }
+    }
+
+    // ── Zip extraction ─────────────────────────────────────────────
+
+    private fun extractZip(zipFile: File, baseDir: File): WallpaperPack? {
+        ZipFile(zipFile).use { zf ->
+            val entries = zf.entries().asSequence()
+                .filter { !it.isDirectory }
+                .toList()
+            if (entries.isEmpty()) throw IllegalArgumentException("empty zip")
+            if (entries.size > MAX_ZIP_ENTRIES) throw IllegalArgumentException("too many entries")
+
+            var total = 0L
+            for (e in entries) {
+                if (e.size < 0 || total + e.size > MAX_ZIP_BYTES) {
+                    throw IllegalArgumentException("zip too large")
+                }
+                total += e.size
+                val name = e.name
+                if (name.startsWith("/") || name.split('/').any { it == ".." }) {
+                    throw IllegalArgumentException("unsafe path: $name")
+                }
+            }
+
+            val manifestEntry = entries.firstOrNull { it.name == "manifest.json" }
+                ?: entries.firstOrNull { it.name.endsWith("/manifest.json") }
+                ?: throw IllegalArgumentException("missing manifest.json")
+            // Tolerate zips whose content lives under one top-level folder
+            // (e.g. created by zipping the pack directory itself): strip the
+            // folder prefix so extraction always lands at the pack root.
+            val prefix = if (manifestEntry.name == "manifest.json") {
+                ""
+            } else {
+                manifestEntry.name.removeSuffix("manifest.json")
+            }
+            val manifestText = zf.getInputStream(manifestEntry)
+                .bufferedReader(Charsets.UTF_8)
+                .use { it.readText() }
+            val json = JSONObject(manifestText)
+            val id = json.optString("id").takeIf { it.isNotEmpty() && WallpaperPack.ID_REGEX.matches(it) }
+                ?: throw IllegalArgumentException("bad pack id")
+            val typeStr = json.optString("type")
+
+            val dir = File(baseDir, id)
+            if (dir.exists()) dir.deleteRecursively()
+            if (!dir.mkdirs()) throw IllegalArgumentException("cannot create pack dir")
+
+            for (e in entries) {
+                val relName = if (prefix.isEmpty()) {
+                    e.name
+                } else {
+                    if (!e.name.startsWith(prefix)) {
+                        throw IllegalArgumentException("mixed zip layout: " + e.name)
+                    }
+                    e.name.removePrefix(prefix)
+                }
+                val target = File(dir, relName)
+                val canon = target.canonicalPath
+                if (!canon.startsWith(dir.canonicalPath + File.separator)) {
+                    throw IllegalArgumentException("unsafe path: " + e.name)
+                }
+                target.parentFile?.mkdirs()
+                zf.getInputStream(e).use { input ->
+                    target.outputStream().use { o -> input.copyTo(o) }
+                }
+            }
+
+            // Referenced source must exist.
+            val src = json.optString("source").ifEmpty { null }
+            if ((typeStr == "image" || typeStr == "video") && (src == null || !File(dir, src).isFile)) {
+                throw IllegalArgumentException("source asset missing")
+            }
+
+            // Generate a thumbnail when the pack did not ship one.
+            val thumb = File(dir, "thumb.jpg")
+            if (!thumb.isFile) {
+                runCatching {
+                    when (typeStr) {
+                        "image" -> src?.let { makeImageThumb(File(dir, it), thumb) }
+                        "video" -> src?.let { makeVideoThumb(File(dir, it), thumb) }
+                    }
+                }
+            }
+            return WallpaperPack.fromManifest(dir)
+        }
+    }
+
+    // ── Manifest ───────────────────────────────────────────────────
+
+    private fun writeManifest(
+        dir: File,
+        id: String,
+        name: String,
+        type: WallpaperType,
+        source: String?
+    ) {
+        val transform = JSONObject()
+            .put("scale", 1.0)
+            .put("rotation", 0)
+            .put("tx", 0)
+            .put("ty", 0)
+        val json = JSONObject()
+            .put("id", id)
+            .put("name", name)
+            .put("version", 1)
+            .put("type", type.name.lowercase())
+            .put("source", source)
+            .put("fit", "cover")
+            .put("fillColor", "#FF000000")
+            .put("transform", transform)
+            .put("loop", true)
+            .put("muted", true)
+        val f = File(dir, "manifest.json")
+        f.writeText(json.toString(2), Charsets.UTF_8)
+    }
+
+    // ── Image processing ───────────────────────────────────────────
+
+    /** Re-encodes the imported image to <= MAX_RENDER_DIM (JPEG, PNG when alpha). */
+    private fun reencodeImage(file: File) {
+        try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return
+            var bmp = BitmapFactory.decodeFile(
+                file.path,
+                BitmapFactory.Options().apply { inSampleSize = pickSample(bounds.outWidth, bounds.outHeight) }
+            ) ?: return
+            bmp = applyExifRotation(bmp, file)
+            val s = minOf(1f, MAX_RENDER_DIM.toFloat() / maxOf(bmp.width, bmp.height))
+            if (s < 1f) {
+                val w = (bmp.width * s).toInt().coerceAtLeast(1)
+                val h = (bmp.height * s).toInt().coerceAtLeast(1)
+                val scaled = Bitmap.createScaledBitmap(bmp, w, h, true)
+                if (scaled !== bmp) bmp.recycle()
+                bmp = scaled
+            }
+            val tmp = File(file.parent, file.name + ".tmp")
+            FileOutputStream(tmp).use { out ->
+                if (bmp.hasAlpha()) {
+                    bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                } else {
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 95, out)
+                }
+            }
+            bmp.recycle()
+            if (!tmp.renameTo(file)) {
+                file.delete()
+                tmp.renameTo(file)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "reencodeImage failed: " + t.message)
+        }
+    }
+
+    private fun pickSample(w: Int, h: Int): Int {
+        var sample = 1
+        while (w / (sample * 2) >= MAX_RENDER_DIM || h / (sample * 2) >= MAX_RENDER_DIM) {
+            sample *= 2
+        }
+        return sample
+    }
+
+    private fun applyExifRotation(bmp: Bitmap, file: File): Bitmap {
+        return try {
+            val ei = ExifInterface(file.path)
+            when (ei.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> rotate(bmp, 90f)
+                ExifInterface.ORIENTATION_ROTATE_180 -> rotate(bmp, 180f)
+                ExifInterface.ORIENTATION_ROTATE_270 -> rotate(bmp, 270f)
+                else -> bmp
+            }
+        } catch (_: Throwable) {
+            bmp
+        }
+    }
+
+    private fun rotate(bmp: Bitmap, deg: Float): Bitmap {
+        val m = Matrix().apply { postRotate(deg) }
+        val out = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+        if (out !== bmp) bmp.recycle()
+        return out
+    }
+
+    // ── Thumbnails ─────────────────────────────────────────────────
+
+    private fun makeImageThumb(src: File, dst: File) {
+        try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(src.path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= THUMB_WIDTH || bounds.outHeight / (sample * 2) >= THUMB_WIDTH) {
+                sample *= 2
+            }
+            val bmp = BitmapFactory.decodeFile(
+                src.path,
+                BitmapFactory.Options().apply { inSampleSize = sample }
+            ) ?: return
+            val s = minOf(1f, THUMB_WIDTH.toFloat() / bmp.width)
+            val w = (bmp.width * s).toInt().coerceAtLeast(1)
+            val h = (bmp.height * s).toInt().coerceAtLeast(1)
+            val out = if (w == bmp.width && h == bmp.height) {
+                bmp
+            } else {
+                Bitmap.createScaledBitmap(bmp, w, h, true).also { bmp.recycle() }
+            }
+            FileOutputStream(dst).use { out.compress(Bitmap.CompressFormat.JPEG, 80, it) }
+            if (out !== bmp) out.recycle()
+        } catch (t: Throwable) {
+            Log.w(TAG, "makeImageThumb failed: " + t.message)
+        }
+    }
+
+    private fun makeVideoThumb(src: File, dst: File) {
+        val mmr = MediaMetadataRetriever()
+        try {
+            mmr.setDataSource(src.path)
+            val frame = mmr.getFrameAtTime(-1) ?: return
+            val s = minOf(1f, THUMB_WIDTH.toFloat() / frame.width)
+            val w = (frame.width * s).toInt().coerceAtLeast(1)
+            val h = (frame.height * s).toInt().coerceAtLeast(1)
+            val out = if (w == frame.width && h == frame.height) {
+                frame
+            } else {
+                Bitmap.createScaledBitmap(frame, w, h, true).also { frame.recycle() }
+            }
+            FileOutputStream(dst).use { out.compress(Bitmap.CompressFormat.JPEG, 80, it) }
+            if (out !== frame) out.recycle()
+        } catch (t: Throwable) {
+            Log.w(TAG, "makeVideoThumb failed: " + t.message)
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
+
+    // ── Utils ──────────────────────────────────────────────────────
+
+    private fun genId(): String = "pack_" + java.lang.Long.toUnsignedString(
+        System.currentTimeMillis(), 36
+    )
+
+    private fun copyStream(context: Context, uri: Uri, dest: File): Boolean {
+        return try {
+            val input = context.contentResolver.openInputStream(uri)
+                ?: run {
+                    Log.w(TAG, "copyStream: openInputStream returned null uri=$uri")
+                    return false
+                }
+            input.use { i ->
+                dest.outputStream().use { o ->
+                    var total = 0L
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = i.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > MAX_MEDIA_BYTES) {
+                            Log.w(TAG, "copyStream: exceeds cap uri=$uri")
+                            return false
+                        }
+                        o.write(buf, 0, n)
+                    }
+                }
+            }
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "copyStream failed: " + t.message)
+            false
+        }
+    }
+
+    private fun displayName(context: Context, uri: Uri): String? {
+        return try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun cleanup(dir: File): WallpaperPack? {
+        dir.deleteRecursively()
+        return null
+    }
+}

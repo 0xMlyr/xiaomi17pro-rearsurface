@@ -98,9 +98,9 @@ private fun LaunchSplash() {
         // Page fully detached here (composition disposed) if the user already
         // dismissed it — the pending switch dies with the composition.
         // End of the facade phase: restore the auto-brightness toggle captured
-        // before playback, then hand over to the desktop page.
+        // before playback, then hand over to the selected wallpaper pack.
         SubScreenService.onLaunchFinished()
-        SubScreenService.requestServiceOn(DesktopPage())
+        SubScreenService.requestHomePage()
     }
 
     BgEffectBackground(

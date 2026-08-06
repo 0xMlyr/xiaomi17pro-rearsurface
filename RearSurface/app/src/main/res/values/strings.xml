@@ -74,6 +74,21 @@
     <string name="credits_github_desc">项目源码与问题反馈</string>
     <string name="developer_build">开发版</string>
 
+    <!-- Wallpaper gallery (v11) -->
+    <string name="wallpaper_builtin_pixelclock_name">像素时钟</string>
+    <string name="wallpaper_import">导入</string>
+    <string name="wallpaper_import_media">导入图片 / 视频</string>
+    <string name="wallpaper_import_zip">导入资源包</string>
+    <string name="wallpaper_empty">还没有壁纸资源包\n点击下方按钮导入图片、视频或资源包</string>
+    <string name="wallpaper_active">使用中</string>
+    <string name="wallpaper_broken">已损坏</string>
+    <string name="wallpaper_delete_title">删除壁纸</string>
+    <string name="wallpaper_delete_confirm">确定删除「%1$s」吗？</string>
+    <string name="wallpaper_cancel">取消</string>
+    <string name="wallpaper_delete">删除</string>
+    <string name="wallpaper_import_failed">导入失败</string>
+    <string name="wallpaper_importing">导入中…</string>
+
     <!-- First-launch welcome -->
     <string name="welcome_title">欢迎使用 RearSurface</string>
     <string name="welcome_tips">首次使用提示：\n· 双击背屏：唤醒 / 息屏切换\n· 插电：自动显示充电动画\n· 设置页：可开启「背屏手势」，将背屏用作主屏触控板\n\n请授权通知权限，后台服务状态提示才能正常显示。</string>

@@ -57,6 +57,7 @@ import top.mlyr.rearsurface.ui.screen.ConfigScreen
 import top.mlyr.rearsurface.ui.screen.HomeScreen
 import top.mlyr.rearsurface.ui.theme.AppTheme
 import top.mlyr.rearsurface.ui.theme.AppThemeMode
+import top.mlyr.rearsurface.wallpaper.WallpaperRepository
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Scaffold
@@ -79,6 +80,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         startForegroundService(Intent(this, SubScreenService::class.java))
+        WallpaperRepository.init(applicationContext)
 
         currentScreenState.value = intent.getStringExtra("open_tab")
             ?.takeIf { it in MainScreenOrder } ?: "home"
