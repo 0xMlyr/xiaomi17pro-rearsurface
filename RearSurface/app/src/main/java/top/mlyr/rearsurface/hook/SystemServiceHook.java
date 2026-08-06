@@ -655,6 +655,16 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
         } else {
             Log.i(TAG, "SCAN: disabled (locked)");
             XposedBridge.log("[Scan] disabled (locked)");
+            // Locking ends the QR session: drop tracking state and tell the app so
+            // its business session is cleared. Without this, `tracking` stays true
+            // across the lock and the first re-scan after unlock would emit QR_FRAME
+            // instead of QR_START — the back screen would never return to the
+            // payment-code mirror.
+            if (tracking) {
+                tracking = false;
+                qrMissCount = 0;
+                sendQrBroadcast(ACTION_QR_STOP);
+            }
             if (scanHandler != null) scanHandler.removeCallbacks(ScanRunnable);
         }
     }

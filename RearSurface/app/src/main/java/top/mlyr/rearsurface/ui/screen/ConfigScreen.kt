@@ -384,32 +384,6 @@ fun ConfigScreen(
 
             item {
                 ArtRevealItem(visible = true, delayMillis = 140) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Button(
-                            onClick = { SubScreenService.requestServiceOff() },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(imageVector = AppIcons.Power, contentDescription = null)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(context.getString(R.string.config_to_sleep), fontSize = 17.sp)
-                        }
-                        Button(
-                            onClick = { SubScreenService.requestServiceOn() },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(imageVector = AppIcons.LightMode, contentDescription = null)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(context.getString(R.string.config_wake_up), fontSize = 17.sp)
-                        }
-                    }
-                }
-            }
-
-            item {
-                ArtRevealItem(visible = true, delayMillis = 180) {
                     ConfigSectionTitle(text = context.getString(R.string.config_group_gesture))
                 }
             }

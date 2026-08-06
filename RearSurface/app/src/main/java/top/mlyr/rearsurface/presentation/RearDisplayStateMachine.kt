@@ -51,6 +51,14 @@ class RearDisplayStateMachine(
         data object UserAway : Event()
         data class ServiceRequest(val page: ServicePage? = null) : Event()
         data object ServiceOff : Event()
+        /**
+         * An external business session started (e.g. the QR scanner found a code
+         * on the main display). Occupies the rear display in ANY state; while
+         * already occupied it replaces the occupying page.
+         */
+        data class BusinessStart(val page: ServicePage) : Event()
+        /** The external business session ended (code lost / locked). */
+        data object BusinessEnd : Event()
     }
 
     enum class State {
@@ -80,6 +88,7 @@ class RearDisplayStateMachine(
     fun setGestureEnabled(on: Boolean) {
         if (on == gestureEnabled) return
         gestureEnabled = on
+        lastTrigger = "gestureEnabled=$on"
         val old = currentState
 
         if (on) {
@@ -136,6 +145,9 @@ class RearDisplayStateMachine(
      */
     private var sessionPage: ServicePage? = null
 
+    /** Short cause of the most recent transition, for the unified STATE log line. */
+    private var lastTrigger: String? = null
+
     private val keepAwakeStates = setOf(
         State.GESTURE_MODE, State.OVERLAY_ON_GESTURE, State.BUSINESS_SERVICE
     )
@@ -163,12 +175,38 @@ class RearDisplayStateMachine(
 
     fun transition(event: Event) {
         val old = currentState
+        lastTrigger = eventName(event)
 
-        // Business-session double-click: while an external session (e.g. QR
-        // mirror) is present but not displayed, a double-click re-enters the
-        // occupy modal instead of the normal double-click semantics.
-        if (event is Event.UserDoubleClick && sessionPage != null && currentState != State.BUSINESS_SERVICE) {
+        // Business-session double-click: while an external business session
+        // (e.g. QR mirror) is present but not displayed, a double-click re-enters
+        // the occupy modal instead of the normal double-click semantics. Gated on
+        // the live unlock state: with the main screen off (locked) the back
+        // screen is understood as being used standalone, so the double-click is
+        // never hijacked into the business modal.
+        if (event is Event.UserDoubleClick && sessionPage != null
+            && keyguardProvider() && currentState != State.BUSINESS_SERVICE) {
             occupyPage(sessionPage!!)
+            return
+        }
+
+        // Business-session lifecycle, driven by the scanner / external source:
+        // BusinessStart occupies in ANY state; BusinessEnd ends the session and
+        // (when occupied) restores the prior context.
+        if (event is Event.BusinessStart) {
+            sessionPage = event.page
+            if (currentState == State.BUSINESS_SERVICE) {
+                showService(event.page)   // replace page, stay occupied
+            } else {
+                occupyPage(event.page)
+            }
+            return
+        }
+        if (event is Event.BusinessEnd) {
+            sessionPage = null
+            if (currentState == State.BUSINESS_SERVICE) {
+                exitOccupied(restore = true)
+                finalizeStateChange(old)
+            }
             return
         }
 
@@ -371,6 +409,12 @@ class RearDisplayStateMachine(
 
             State.BUSINESS_SERVICE -> when (event) {
                 is Event.OverlayRequest -> {}
+                is Event.ServiceRequest -> {
+                    // Occupied modal: a page request replaces the occupying page
+                    // (staying occupied); an empty request is ignored so ordinary
+                    // business like the quick on-button cannot break the modal.
+                    event.page?.let { showService(it) }
+                }
                 is Event.UserDoubleClick -> exitOccupied(restore = false)
                 is Event.ServiceOff -> exitOccupied(restore = true)
                 is Event.UserPresent, is Event.UserAway -> {}
@@ -378,7 +422,6 @@ class RearDisplayStateMachine(
             }
         }
 
-        Log.d(TAG, " → $currentState")
         finalizeStateChange(old)
     }
 
@@ -398,22 +441,9 @@ class RearDisplayStateMachine(
      * or page. User/system off-intent (double-tap, power, display-off) discards
      * the stack and falls to the nearest black state (GESTURE_MODE / OFF).
      */
+    /** Occupies the rear display with a business page — shortcut for BusinessStart. */
     fun requestServiceOccupy(page: ServicePage) {
-        if (currentState == State.BUSINESS_SERVICE) {
-            showService(page)   // replace page, keep the prior stack
-            return
-        }
-        occupyPage(page)
-    }
-
-    /**
-     * Registers/clears the page of an external business session (e.g. the QR
-     * mirror). While set, a UserDoubleClick re-enters the occupy modal when the
-     * page is not currently displayed, so the app no longer needs to keep its
-     * own session-present flag.
-     */
-    fun setBusinessSession(page: ServicePage?) {
-        sessionPage = page
+        transition(Event.BusinessStart(page))
     }
 
     /** Enters the BUSINESS_SERVICE modal with the given page. */
@@ -434,6 +464,7 @@ class RearDisplayStateMachine(
      */
     fun requestServiceOff() {
         if (currentState == State.BUSINESS_SERVICE) {
+            lastTrigger = "ServiceOff"
             val old = currentState
             exitOccupied(restore = true)
             finalizeStateChange(old)
@@ -453,6 +484,7 @@ class RearDisplayStateMachine(
         val oldState = currentState
         val powerSleep = readPowerSleepFlag()
         val forceOff = powerSleep || !effectiveUserPresent
+        lastTrigger = if (forceOff) "displayOff:forceOff" else "displayOff:timeout"
 
         Log.d(TAG, "handleDisplayOff from $currentState powerSleep=$powerSleep forceOff=$forceOff")
 
@@ -599,13 +631,22 @@ class RearDisplayStateMachine(
         } catch (_: Throwable) {}
     }
 
+    /** Compact event name for the STATE log line (page-bearing events include id). */
+    private fun eventName(event: Event): String = when (event) {
+        is Event.ServiceRequest -> "ServiceRequest(${event.page?.id})"
+        is Event.BusinessStart -> "BusinessStart(${event.page.id})"
+        else -> event::class.simpleName ?: "Event"
+    }
+
     /**
      * Single state-change bookkeeping entry: keep-awake demand, timer sweep and
      * hook notification. Every path that mutates [currentState] must go through
      * here so no transition ever leaves stale timers or missing notifications.
+     * Emits the unified, greppable state-transition log line (tag RDSM).
      */
     private fun finalizeStateChange(old: State) {
         if (currentState == old) return
+        Log.d(TAG, "STATE ${old.name} -> ${currentState.name} | ${lastTrigger ?: "?"}")
         applyKeepAwake(currentState, old)
         sweepTimers()
         notifyState(currentState)

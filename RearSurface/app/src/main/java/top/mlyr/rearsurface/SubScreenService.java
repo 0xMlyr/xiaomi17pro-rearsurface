@@ -192,13 +192,15 @@ public class SubScreenService extends Service {
                 qrCodePage.updateQrImage(bmp);
             }
             if (ACTION_QR_START.equals(action)) {
-                // Register the session before occupying so a later double-click
-                // can re-enter the QR modal while the session is still alive.
-                if (stateMachine != null) stateMachine.setBusinessSession(qrCodePage);
-                if (stateMachine != null) stateMachine.requestServiceOccupy(qrCodePage);
+                // BusinessStart is handled inside the state machine: it occupies
+                // in any state and registers the session for double-click re-entry.
+                if (stateMachine != null) {
+                    stateMachine.transition(new RearDisplayStateMachine.Event.BusinessStart(qrCodePage));
+                }
             } else if (ACTION_QR_STOP.equals(action)) {
-                if (stateMachine != null) stateMachine.setBusinessSession(null);
-                if (stateMachine != null) stateMachine.requestServiceOff();
+                if (stateMachine != null) {
+                    stateMachine.transition(RearDisplayStateMachine.Event.BusinessEnd.INSTANCE);
+                }
             }
         }
     };
@@ -460,26 +462,10 @@ public class SubScreenService extends Service {
      * (default: home/Desktop page). Routed into the state machine as an
      * internal ServiceRequest event; never talks to the hook directly.
      */
-    public static void requestServiceOn() {
-        requestServiceOn(null);
-    }
-
     public static void requestServiceOn(ServicePage page) {
         SubScreenService s = instance;
         if (s == null || s.stateMachine == null) return;
         s.stateMachine.requestServiceOn(page);
-    }
-
-    /**
-     * Business request: collapse all content and fall into the black-screen
-     * state. If the user is present and the gesture service is enabled the
-     * display stays powered (GESTURE_MODE, visually identical to OFF);
-     * otherwise it is powered off (OFF).
-     */
-    public static void requestServiceOff() {
-        SubScreenService s = instance;
-        if (s == null || s.stateMachine == null) return;
-        s.stateMachine.requestServiceOff();
     }
 
     private void initStateMachine() {

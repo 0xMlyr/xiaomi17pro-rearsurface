@@ -57,8 +57,6 @@
     <string name="config_gesture_invert_x_desc">翻转左右滑动方向</string>
     <string name="config_gesture_invert_y_title">上下映射翻转</string>
     <string name="config_gesture_invert_y_desc">翻转上下滑动方向</string>
-    <string name="config_to_sleep">快捷息屏</string>
-    <string name="config_wake_up">快捷亮屏</string>
 
     <!-- Hook status (debug) -->
     <string name="config_hook_status_title">注入状态</string>
