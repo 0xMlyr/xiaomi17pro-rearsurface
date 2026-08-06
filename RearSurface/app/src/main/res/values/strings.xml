@@ -95,10 +95,9 @@
     <string name="wallpaper_export_failed">导出失败</string>
     <string name="wallpaper_editor_title">编辑壁纸</string>
     <string name="wallpaper_editor_name_label">壁纸名称</string>
+    <string name="wallpaper_editor_name_invalid">仅允许输入汉字、字母、数字和下划线</string>
     <string name="wallpaper_default_name">壁纸</string>
-    <string name="wallpaper_editor_hint">拖动移动 · 双指缩放 / 旋转</string>
-    <string name="wallpaper_editor_fit_cover">铺满</string>
-    <string name="wallpaper_editor_fit_contain">完整</string>
+    <string name="wallpaper_editor_hint">拖动平移 · 双指旋转或缩放</string>
     <string name="wallpaper_editor_fill">填充色</string>
     <string name="wallpaper_editor_reset">重置</string>
     <string name="wallpaper_editor_save">保存</string>

@@ -2,6 +2,7 @@ package top.mlyr.rearsurface.ui.screen
 
 import android.graphics.Bitmap
 import android.widget.Toast
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -39,7 +40,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -75,11 +78,36 @@ private val FILL_PRESETS = listOf(
     0xFF7B1FA2.toInt(),
 )
 
+/**
+ * Allowed characters in a wallpaper name: ASCII letters, digits, CJK
+ * (Chinese) characters and the underscore. Everything else is rejected.
+ */
+private fun isAllowedNameChar(ch: Char): Boolean =
+    ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch == '_' || ch in '\u4e00'..'\u9fff'
+
 private const val MIN_SCALE = 0.2f
 private const val MAX_SCALE = 6f
 private const val PI_F = 3.1415927f
 private const val TWO_PI_F = 6.2831853f
 private const val BACK_ASPECT = 904f / 572f
+private const val BACK_WIDTH_PX = 904f
+
+/**
+ * Rear-display camera module geometry in back-screen pixels (origin top-left,
+ * 904x572): the two lens circles, each with radius 121.
+ */
+private val CAMERA_CIRCLE_CENTERS = listOf(
+    Offset(152f, 151f),
+    Offset(152f, 421f),
+)
+private const val CAMERA_CIRCLE_RADIUS = 121f
+
+/**
+ * Corner radius of the rear display's physical rounded corners: 97px at the
+ * back screen's 450dpi density = 97 * 160 / 450 ≈ 34.5dp. Shared by every
+ * back-screen-aspect frame (editor, home preview) so they match the real panel.
+ */
+internal val BackScreenCornerRadius: Dp = 34.5.dp
 
 /**
  * Image editor: shows the back-screen frame reference box (904:572) and lets
@@ -189,9 +217,13 @@ fun WallpaperEditorScreen(
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp, vertical = 12.dp)
                 .aspectRatio(BACK_ASPECT)
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(BackScreenCornerRadius))
                 .background(Color(fillColor))
-                .border(1.5.dp, Color.White.copy(alpha = 0.6f))
+                .border(
+                    1.5.dp,
+                    Color.White.copy(alpha = 0.6f),
+                    RoundedCornerShape(BackScreenCornerRadius),
+                )
                 .onSizeChanged { frameW = it.width; frameH = it.height }
                 .pointerInput(pack.id) {
                     awaitEachGesture {
@@ -285,17 +317,31 @@ fun WallpaperEditorScreen(
                     view.ty = ty
                 },
             )
-        }
 
-        // ── Name ────────────────────────────────────────────────────
-        TextField(
-            value = name,
-            onValueChange = { name = it },
-            label = stringResource(R.string.wallpaper_editor_name_label),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 6.dp),
-        )
+            // Camera-occlusion overlay: the back screen's camera module
+            // physically covers part of the panel, so the preview shows it. The
+            // frame on screen is a uniform scale of the 904x572 back screen, so
+            // back-pixel geometry maps linearly (scale = frameW / 904).
+            Canvas(modifier = Modifier.matchParentSize()) {
+                val scale = size.width / BACK_WIDTH_PX
+                val strokeWidth = 1.5.dp.toPx()
+                CAMERA_CIRCLE_CENTERS.forEach { c ->
+                    val center = Offset(c.x * scale, c.y * scale)
+                    val radius = CAMERA_CIRCLE_RADIUS * scale
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.3f),
+                        radius = radius,
+                        center = center,
+                    )
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.6f),
+                        radius = radius,
+                        center = center,
+                        style = Stroke(width = strokeWidth),
+                    )
+                }
+            }
+        }
 
         Text(
             text = stringResource(R.string.wallpaper_editor_hint),
@@ -304,27 +350,6 @@ fun WallpaperEditorScreen(
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth(),
         )
-
-        // ── Fit mode ────────────────────────────────────────────────
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            FitButton(
-                label = stringResource(R.string.wallpaper_editor_fit_cover),
-                selected = fit == FitMode.COVER,
-                onClick = { fit = FitMode.COVER },
-                modifier = Modifier.weight(1f),
-            )
-            FitButton(
-                label = stringResource(R.string.wallpaper_editor_fit_contain),
-                selected = fit == FitMode.CONTAIN,
-                onClick = { fit = FitMode.CONTAIN },
-                modifier = Modifier.weight(1f),
-            )
-        }
 
         // ── Fill color ──────────────────────────────────────────────
         Row(
@@ -367,31 +392,30 @@ fun WallpaperEditorScreen(
                 }
             }
         }
+
+        // ── Name ────────────────────────────────────────────────────
+        TextField(
+            value = name,
+            onValueChange = { raw ->
+                // Restrict input to letters / digits / CJK / underscore: reject
+                // the rest and tell the user why the characters were dropped.
+                val filtered = raw.filter(::isAllowedNameChar)
+                if (filtered != raw) {
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.wallpaper_editor_name_invalid),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+                name = filtered
+            },
+            label = stringResource(R.string.wallpaper_editor_name_label),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 6.dp),
+        )
         }
 
         Spacer(Modifier.height(bottomInnerPadding))
-    }
-}
-
-@Composable
-private fun FitButton(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.surface)
-            .clickable(onClick = onClick)
-            .padding(vertical = 8.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            fontSize = 14.sp,
-            color = if (selected) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurface,
-        )
     }
 }

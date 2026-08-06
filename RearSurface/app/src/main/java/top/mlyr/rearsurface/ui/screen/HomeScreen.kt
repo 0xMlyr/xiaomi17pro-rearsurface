@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -235,87 +236,95 @@ private fun WallpaperPreviewCard(
     modifier: Modifier = Modifier,
 ) {
     val thumb = packThumbnail(pack)
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(24.dp))
-            .background(MiuixTheme.colorScheme.surface)
-            .clickable(enabled = !pack.broken, onClick = onApply)
-    ) {
-        if (thumb != null) {
-            Image(
-                bitmap = thumb.asImageBitmap(),
-                contentDescription = pack.name,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            Box(
-                modifier = Modifier.fillMaxSize().background(Color(0xFF141414)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = pack.name.take(1).ifEmpty { "?" },
-                    color = Color.White.copy(alpha = 0.5f),
-                    fontSize = 72.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-        }
-        Row(
+    Box(modifier = modifier) {
+        // Back-screen-aspect (904:572) preview box, centered — shows the pack
+        // exactly as it appears on the rear display (preview.jpg is rendered
+        // through the same transform).
+        Box(
             modifier = Modifier
-                .align(Alignment.BottomStart)
+                .align(Alignment.Center)
                 .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.55f))
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .aspectRatio(904f / 572f)
+                .clip(RoundedCornerShape(BackScreenCornerRadius))
+                .background(MiuixTheme.colorScheme.surface)
+                .clickable(enabled = !pack.broken, onClick = onApply)
         ) {
-            Text(
-                text = pack.name,
-                color = Color.White,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 16.sp,
-                maxLines = 1,
-                modifier = Modifier.weight(1f),
-            )
-            if (pack.broken) {
-                Text(
-                    text = stringResource(R.string.wallpaper_broken),
-                    color = Color(0xFFFFB74D),
-                    fontSize = 12.sp,
+            if (thumb != null) {
+                Image(
+                    bitmap = thumb.asImageBitmap(),
+                    contentDescription = pack.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
                 )
-            } else if (active) {
-                Text(
-                    text = stringResource(R.string.wallpaper_active),
-                    color = Color(0xFF4FC3F7),
-                    fontSize = 12.sp,
-                )
-            }
-        }
-        if (!pack.isBuiltin) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (pack.type == WallpaperType.IMAGE) {
-                    ActionButton(
-                        icon = Icons.Rounded.Edit,
-                        contentDesc = stringResource(R.string.wallpaper_edit),
-                        onClick = onEdit,
+            } else {
+                Box(
+                    modifier = Modifier.fillMaxSize().background(Color(0xFF141414)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = pack.name.take(1).ifEmpty { "?" },
+                        color = Color.White.copy(alpha = 0.5f),
+                        fontSize = 56.sp,
+                        fontWeight = FontWeight.Bold,
                     )
                 }
-                ActionButton(
-                    icon = Icons.Rounded.Share,
-                    contentDesc = stringResource(R.string.wallpaper_export),
-                    onClick = onExport,
+            }
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = pack.name,
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
                 )
-                ActionButton(
-                    icon = Icons.Rounded.Delete,
-                    contentDesc = stringResource(R.string.wallpaper_delete),
-                    onClick = onDelete,
-                )
+                if (pack.broken) {
+                    Text(
+                        text = stringResource(R.string.wallpaper_broken),
+                        color = Color(0xFFFFB74D),
+                        fontSize = 12.sp,
+                    )
+                } else if (active) {
+                    Text(
+                        text = stringResource(R.string.wallpaper_active),
+                        color = Color(0xFF4FC3F7),
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+            if (!pack.isBuiltin) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (pack.type == WallpaperType.IMAGE) {
+                        ActionButton(
+                            icon = Icons.Rounded.Edit,
+                            contentDesc = stringResource(R.string.wallpaper_edit),
+                            onClick = onEdit,
+                        )
+                    }
+                    ActionButton(
+                        icon = Icons.Rounded.Share,
+                        contentDesc = stringResource(R.string.wallpaper_export),
+                        onClick = onExport,
+                    )
+                    ActionButton(
+                        icon = Icons.Rounded.Delete,
+                        contentDesc = stringResource(R.string.wallpaper_delete),
+                        onClick = onDelete,
+                    )
+                }
             }
         }
     }
@@ -438,13 +447,13 @@ private fun DeleteConfirmDialog(
     }
 }
 
-/** Decodes the pack thumbnail off the main thread (capped sampling). */
+/** Decodes the pack preview (or thumbnail fallback) off the main thread. */
 @Composable
 private fun packThumbnail(pack: WallpaperPack): Bitmap? {
     var bmp by remember(pack.id) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(pack.id) {
         bmp = withContext(Dispatchers.IO) {
-            val f = pack.thumbFile() ?: return@withContext null
+            val f = pack.previewFile() ?: pack.thumbFile() ?: return@withContext null
             runCatching {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(f.path, bounds)

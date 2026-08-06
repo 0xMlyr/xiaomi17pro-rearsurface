@@ -3,7 +3,9 @@ package top.mlyr.rearsurface.wallpaper
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Matrix
+import android.graphics.Paint
 import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -21,13 +23,16 @@ import java.util.zip.ZipOutputStream
 /**
  * Builds wallpaper packs on disk from a content URI (image/video) or a
  * resource-pack zip. Both paths converge on the canonical directory layout
- * (`manifest.json` + `assets/` + `thumb.jpg`) under `filesDir/wallpapers/<id>/`.
+ * (`manifest.json` + `assets/` + `preview.jpg`) under the app's external
+ * files dir.
  */
 object WallpaperImporter {
 
     private const val TAG = "WallpaperImporter"
     private const val MAX_RENDER_DIM = 1808
     private const val THUMB_WIDTH = 640
+    private const val PREVIEW_W = 904
+    private const val PREVIEW_H = 572
     private const val MAX_MEDIA_BYTES = 512L * 1024 * 1024
     private const val MAX_ZIP_BYTES = 100L * 1024 * 1024
     private const val MAX_ZIP_ENTRIES = 512
@@ -60,17 +65,18 @@ object WallpaperImporter {
             if (isImage) {
                 reencodeImage(dest)
                 Log.i(TAG, "importMedia: reencoded size=" + dest.length())
-                makeImageThumb(dest, File(dir, "thumb.jpg"))
-                Log.i(TAG, "importMedia: thumb exists=" + File(dir, "thumb.jpg").isFile)
             } else {
                 makeVideoThumb(dest, File(dir, "thumb.jpg"))
-                Log.i(TAG, "importMedia: thumb exists=" + File(dir, "thumb.jpg").isFile)
+                Log.i(TAG, "importMedia: video thumb exists=" + File(dir, "thumb.jpg").isFile)
             }
             writeManifest(
                 dir, name, name,
                 if (isImage) WallpaperType.IMAGE else WallpaperType.VIDEO,
                 "assets/" + dest.name
             )
+            if (isImage) {
+                generatePreview(dir, FitMode.COVER, 1f, 0f, 0f, 0f, 0xFF000000.toInt())
+            }
             Log.i(TAG, "importMedia: manifest written, dir=" + dir.list()?.contentToString())
             return WallpaperPack.fromManifest(dir)
         } catch (t: Throwable) {
@@ -124,9 +130,58 @@ object WallpaperImporter {
                     .put("ty", ty.toDouble())
             )
             mf.writeText(json.toString(2), Charsets.UTF_8)
+            // Keep the on-disk preview in sync with what the back screen renders.
+            generatePreview(dir, fit, scale, rotationDeg, tx, ty, fillColor)
             true
         } catch (t: Throwable) {
             Log.w(TAG, "updateManifestTransform failed: " + t.message)
+            false
+        }
+    }
+
+    /**
+     * Renders the pack's source through the transform into a back-screen-sized
+     * (904x572) preview.jpg, matching exactly what the rear display shows.
+     */
+    fun generatePreview(
+        dir: File,
+        fit: FitMode,
+        scale: Float,
+        rotationDeg: Float,
+        tx: Float,
+        ty: Float,
+        fillColor: Int
+    ): Boolean {
+        return try {
+            val mf = File(dir, "manifest.json")
+            val json = JSONObject(mf.readText())
+            val srcRel = json.optString("source").ifEmpty { return false }
+            val src = File(dir, srcRel)
+            if (!src.isFile) return false
+            val bmp = WallpaperImageView.decodeSampled(src, 2048) ?: return false
+            try {
+                val out = Bitmap.createBitmap(PREVIEW_W, PREVIEW_H, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(out)
+                canvas.drawColor(fillColor)
+                val matrix = Matrix().apply {
+                    setValues(
+                        TransformMath.fitAndCompute(
+                            bmp.width.toFloat(), bmp.height.toFloat(),
+                            PREVIEW_W.toFloat(), PREVIEW_H.toFloat(),
+                            fit, scale, rotationDeg, tx, ty
+                        )
+                    )
+                }
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                canvas.drawBitmap(bmp, matrix, paint)
+                FileOutputStream(File(dir, "preview.jpg"))
+                    .use { out.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+                true
+            } finally {
+                bmp.recycle()
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "generatePreview failed: " + t.message)
             false
         }
     }
@@ -238,14 +293,24 @@ object WallpaperImporter {
                 throw IllegalArgumentException("source asset missing")
             }
 
-            // Generate a thumbnail when the pack did not ship one.
-            val thumb = File(dir, "thumb.jpg")
-            if (!thumb.isFile) {
-                runCatching {
-                    when (typeStr) {
-                        "image" -> src?.let { makeImageThumb(File(dir, it), thumb) }
-                        "video" -> src?.let { makeVideoThumb(File(dir, it), thumb) }
-                    }
+            // Generate a preview (image, rendered through the transform) or a
+            // frame thumbnail (video) when the pack did not ship one.
+            if (typeStr == "image") {
+                val preview = File(dir, "preview.jpg")
+                if (!preview.isFile) {
+                    val fit = if (json.optString("fit") == "contain") FitMode.CONTAIN else FitMode.COVER
+                    val t = json.optJSONObject("transform")
+                    val scale = t?.optDouble("scale", 1.0)?.toFloat() ?: 1f
+                    val rot = t?.optDouble("rotation", 0.0)?.toFloat() ?: 0f
+                    val tx = t?.optDouble("tx", 0.0)?.toFloat() ?: 0f
+                    val ty = t?.optDouble("ty", 0.0)?.toFloat() ?: 0f
+                    val fill = WallpaperColors.parse(json.optString("fillColor"), 0xFF000000.toInt())
+                    runCatching { generatePreview(dir, fit, scale, rot, tx, ty, fill) }
+                }
+            } else if (typeStr == "video") {
+                val thumb = File(dir, "thumb.jpg")
+                if (!thumb.isFile) {
+                    runCatching { src?.let { makeVideoThumb(File(dir, it), thumb) } }
                 }
             }
             return WallpaperPack.fromManifest(dir)
@@ -349,35 +414,7 @@ object WallpaperImporter {
         return out
     }
 
-    // ── Thumbnails ─────────────────────────────────────────────────
-
-    private fun makeImageThumb(src: File, dst: File) {
-        try {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(src.path, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return
-            var sample = 1
-            while (bounds.outWidth / (sample * 2) >= THUMB_WIDTH || bounds.outHeight / (sample * 2) >= THUMB_WIDTH) {
-                sample *= 2
-            }
-            val bmp = BitmapFactory.decodeFile(
-                src.path,
-                BitmapFactory.Options().apply { inSampleSize = sample }
-            ) ?: return
-            val s = minOf(1f, THUMB_WIDTH.toFloat() / bmp.width)
-            val w = (bmp.width * s).toInt().coerceAtLeast(1)
-            val h = (bmp.height * s).toInt().coerceAtLeast(1)
-            val out = if (w == bmp.width && h == bmp.height) {
-                bmp
-            } else {
-                Bitmap.createScaledBitmap(bmp, w, h, true).also { bmp.recycle() }
-            }
-            FileOutputStream(dst).use { out.compress(Bitmap.CompressFormat.JPEG, 80, it) }
-            if (out !== bmp) out.recycle()
-        } catch (t: Throwable) {
-            Log.w(TAG, "makeImageThumb failed: " + t.message)
-        }
-    }
+    // ── Video thumbnail ────────────────────────────────────────────
 
     private fun makeVideoThumb(src: File, dst: File) {
         val mmr = MediaMetadataRetriever()

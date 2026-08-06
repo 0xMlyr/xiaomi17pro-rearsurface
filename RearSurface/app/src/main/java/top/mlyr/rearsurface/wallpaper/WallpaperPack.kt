@@ -57,6 +57,15 @@ data class WallpaperPack(
     }
 
     /**
+     * Back-screen-sized (904x572) preview rendered through the pack's
+     * transform — matches what the rear display shows. Preferred gallery
+     * preview source.
+     */
+    fun previewFile(): File? = baseDir?.let { d ->
+        File(d, "preview.jpg").takeIf { it.isFile }
+    }
+
+    /**
      * Resolves a manifest asset path against the pack directory, rejecting
      * absolute paths and `..` traversal.
      */
