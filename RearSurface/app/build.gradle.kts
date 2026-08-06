@@ -90,6 +90,7 @@ dependencies {
     implementation(libs.okhttp)
     implementation("app.rive:rive-android:9.13.2")
     implementation("androidx.startup:startup-runtime:1.1.1")
+    implementation("com.google.zxing:core:3.5.3")
     debugImplementation(libs.compose.ui.tooling)
     testImplementation(libs.junit)
     androidTestImplementation(libs.espresso.core)

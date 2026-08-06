@@ -52,6 +52,37 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
     private static android.os.Handler injectHandler;
     private static final int SYNTH_POINTER_ID = 0;   // match shell `input` (pointerId 0)
 
+    // ── Foreground package watcher (v10 QR scan gate) ─
+    // Tracks the current foreground package of the MAIN display (Display 0)
+    // to gate the QR/barcode scanner against the whitelist. Event sources:
+    //   * DisplayContentStubImpl.focusChangedLw — WMS-level, all displays
+    //   * BaseMiuiPhoneWindowManager.onDefaultDisplayFocusChangedLw — display 0
+    //   * 2s polling fallback reading DisplayContent.mCurrentFocus
+    // Only the package identity is kept; the Phase 0 [FG] transition logging
+    // was removed once the mechanism was verified.
+    private static volatile Object fgDisplayContent;        // DisplayContent of display 0 (captured from focusChangedLw)
+    private static volatile Object fgWms;                   // WindowManagerService (captured from PWM hook; poll fallback)
+    private static volatile Object fgWmsFromStub;           // WindowManagerService (captured from DisplayContentStubImpl.mService)
+    private static volatile java.lang.reflect.Field fgCurrentFocusField;  // DisplayContent.mCurrentFocus (cached)
+    private static android.os.Handler fgPoller;             // main-looper poller
+    private static final long FG_POLL_INTERVAL_MS = 2000L;
+
+    // ── QR scanner (v10 Phase 1) ─
+    // Runs in system_server (half-res full-screen secure capture) while the
+    // device is UNLOCKED — no package whitelist (foreground-window focus flaps
+    // on system/small-window focus, which killed the old gate). ZXing Detector
+    // finds QR finder patterns WITHOUT decoding content; only the bounding box
+    // is reported (1D dropped: the back screen can only fit one code, and
+    // handheld scanners prefer the 1D shown on the main screen anyway). Each
+    // scan pass logs once to XposedBridge; a detected QR logs its box in frame
+    // coords. Gate is re-synced on focus changes and every poller tick.
+    private static final long SCAN_INTERVAL_MS = 2000L;   // 0.5fps
+    private static volatile boolean scanning;        // scanner currently active
+    private static long scanSeq;                     // scan pass counter (diagnostics)
+    private static android.os.HandlerThread scanThread;
+    private static android.os.Handler scanHandler;
+    private static volatile Object fgDms;            // DisplayManagerService instance (capture path)
+
     // Cached reflection (avoid per-event lookups on the hot path).
     private static Class<?> cachedImClass;
     private static java.lang.reflect.Method cachedImGetInstance;
@@ -113,6 +144,15 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
                 SystemServiceHook::installGreezeFreeze);
         HookUtil.retry(HookStatus.KEY_SYSTEM, "greeze_restrict", sysCl,
                 SystemServiceHook::installGreezeRestrict);
+
+        // ── Foreground window watcher (Phase 0: main-display focus) ──
+        HookUtil.retry(HookStatus.KEY_SYSTEM, "fg_watcher_focus", sysCl,
+                SystemServiceHook::installForegroundFocusWatcher, 10);
+        HookUtil.retry(HookStatus.KEY_SYSTEM, "fg_watcher_pwm", sysCl,
+                SystemServiceHook::installPwmFocusWatcher, 10);
+        HookUtil.retry(HookStatus.KEY_SYSTEM, "dms_capture", sysCl,
+                SystemServiceHook::installDmsCaptureHook, 10);
+        ensureFgPoller();
 
         // ── Gesture service (capture + injection) ──────────────────
         HookUtil.retry(HookStatus.KEY_SYSTEM, "gesture_capture", sysCl,
@@ -459,6 +499,410 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
                         } catch (Throwable ignored) {}
                     }
                 });
+    }
+
+    // ── Foreground window watcher (Phase 0) ──────────────────────────
+
+    /**
+     * WMS-level focus callback: DisplayContentStubImpl.focusChangedLw fires for
+     * EVERY display; we keep only display 0 (main). Runs under the WMS global
+     * lock, so this path only does cheap reads + logging — no IPC, no broadcasts
+     * (see the v9.3 deadlock lesson in markPowerSleep). XposedBridge.log is
+     * deferred to the main looper below for the same reason.
+     */
+    private static void installForegroundFocusWatcher() {
+        Class<?> dcsImpl = XposedHelpers.findClass(
+                "com.android.server.wm.DisplayContentStubImpl", sysCl);
+        Class<?> wsCl = XposedHelpers.findClass("com.android.server.wm.WindowState", sysCl);
+        Class<?> dcCl = XposedHelpers.findClass("com.android.server.wm.DisplayContent", sysCl);
+
+        XposedHelpers.findAndHookMethod(dcsImpl, "focusChangedLw",
+                int.class, wsCl, wsCl, dcCl,
+                new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                        try {
+                            if (param.args == null || param.args.length < 4) return;
+                            int displayId = (int) param.args[0];
+                            if (displayId != 0) return;
+                            Object focus = param.args[1];
+                            Object oldFocus = param.args[2];
+                            Object dc = param.args[3];
+                            if (dc == null) {
+                                try {
+                                    dc = XposedHelpers.getObjectField(param.thisObject, "displayContent");
+                                } catch (Throwable ignored) {}
+                            }
+                            if (dc != null) fgDisplayContent = dc;
+                            try {
+                                Object svc = XposedHelpers.getObjectField(param.thisObject, "mService");
+                                if (svc != null) fgWmsFromStub = svc;
+                            } catch (Throwable ignored) {}
+                            syncScanner();
+                        } catch (Throwable ignored) {}
+                    }
+                });
+        Log.i(TAG, "FG: installForegroundFocusWatcher OK");
+    }
+
+    /**
+     * PhoneWindowManager-level callback: onDefaultDisplayFocusChangedLw only
+     * fires for the default display (Display 0). Independent of the WMS stub
+     * hook above. Also captures the WindowManagerService instance so the
+     * polling fallback can resolve DisplayContent(0) on its own.
+     */
+    private static void installPwmFocusWatcher() {
+        Class<?> basePwm = XposedHelpers.findClass(
+                "com.android.server.policy.BaseMiuiPhoneWindowManager", sysCl);
+        Class<?> policyWs = XposedHelpers.findClass(
+                "com.android.server.policy.WindowManagerPolicy$WindowState", sysCl);
+        XposedHelpers.findAndHookMethod(basePwm, "onDefaultDisplayFocusChangedLw",
+                policyWs,
+                new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                        try {
+                            if (param.args == null || param.args.length < 1) return;
+                            Object focus = param.args[0];
+                            if (focus == null) return;
+                            try {
+                                Object wms = XposedHelpers.getObjectField(param.thisObject, "mWindowManager");
+                                if (wms != null) fgWms = wms;
+                            } catch (Throwable ignored) {}
+                            syncScanner();
+                        } catch (Throwable ignored) {}
+                    }
+                });
+        Log.i(TAG, "FG: installPwmFocusWatcher OK");
+    }
+
+    /** Starts the 2s polling fallback (idempotent). */
+    private static void ensureFgPoller() {
+        if (fgPoller != null) return;
+        try {
+            fgPoller = new android.os.Handler(android.os.Looper.getMainLooper());
+            fgPoller.postDelayed(FgPollRunnable, FG_POLL_INTERVAL_MS);
+            Log.i(TAG, "FG: poller started (" + FG_POLL_INTERVAL_MS + "ms)");
+        } catch (Throwable t) {
+            Log.e(TAG, "FG: poller start FAILED: " + t.getMessage());
+        }
+    }
+
+    private static final Runnable FgPollRunnable = new Runnable() {
+        @Override
+        public void run() {
+            try { pollForegroundFocus(); } catch (Throwable ignored) {}
+            try {
+                if (fgPoller != null) {
+                    fgPoller.postDelayed(this, FG_POLL_INTERVAL_MS);
+                }
+            } catch (Throwable ignored) {}
+        }
+    };
+
+    /** Polling fallback: reads the focused window of display 0 directly. */
+    private static void pollForegroundFocus() {
+        Object dc = fgDisplayContent;
+        if (dc == null && fgWms != null) {
+            try {
+                Object root = XposedHelpers.getObjectField(fgWms, "mRoot");
+                dc = XposedHelpers.callMethod(root, "getDisplayContent", 0);
+                if (dc != null) fgDisplayContent = dc;
+            } catch (Throwable ignored) {}
+        }
+        if (dc == null) return;
+        try {
+            if (fgCurrentFocusField == null) {
+                fgCurrentFocusField = HookUtil.findFieldRecursive(dc.getClass(), "mCurrentFocus");
+            }
+            Object cur = fgCurrentFocusField.get(dc);
+            syncScanner();
+        } catch (Throwable ignored) {}
+    }
+
+    /** True when the device is unlocked (scan gate). */
+    private static boolean isDeviceUnlocked() {
+        try {
+            android.content.Context sc = serviceCtx != null ? serviceCtx : HookUtil.getSystemContext();
+            if (sc == null) return false;
+            android.app.KeyguardManager km = (android.app.KeyguardManager)
+                    sc.getSystemService(android.content.Context.KEYGUARD_SERVICE);
+            return km != null && !km.isKeyguardLocked();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** Starts/stops the scanner with the device unlock state. */
+    private static void syncScanner() {
+        boolean want = isDeviceUnlocked();
+        if (want == scanning) return;
+        scanning = want;
+        if (want) {
+            Log.i(TAG, "SCAN: enabled (unlocked)");
+            XposedBridge.log("[Scan] enabled (unlocked)");
+            ensureScanHandler();
+            if (scanHandler != null) {
+                scanHandler.removeCallbacks(ScanRunnable);
+                scanHandler.post(ScanRunnable);
+            }
+        } else {
+            Log.i(TAG, "SCAN: disabled (locked)");
+            XposedBridge.log("[Scan] disabled (locked)");
+            if (scanHandler != null) scanHandler.removeCallbacks(ScanRunnable);
+        }
+    }
+
+    // ── QR/barcode scanner (v10 Phase 1) ────────────────────────────
+
+    private static void ensureScanHandler() {
+        if (scanHandler != null) return;
+        try {
+            scanThread = new android.os.HandlerThread("RearScan");
+            scanThread.start();
+            scanHandler = new android.os.Handler(scanThread.getLooper());
+            Log.i(TAG, "SCAN: scanner thread started");
+        } catch (Throwable t) {
+            Log.e(TAG, "SCAN: scanner thread start FAILED: " + t.getMessage());
+        }
+    }
+
+    private static final Runnable ScanRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!scanning) return;
+            try {
+                scanOnce();
+            } catch (Throwable ignored) {}
+            if (scanning) {
+                try {
+                    scanHandler.postDelayed(this, SCAN_INTERVAL_MS);
+                } catch (Throwable ignored) {}
+            }
+        }
+    };
+
+    /** One scan pass: half-res full-screen capture + code presence/position. */
+    private static void scanOnce() {
+        XposedBridge.log("[Scan] pass " + (++scanSeq));
+        android.graphics.Rect bounds = resolveDisplayBounds();
+        if (bounds == null) return;
+        int tw = Math.max(1, bounds.width() / 2);
+        int th = Math.max(1, bounds.height() / 2);
+        android.graphics.Bitmap bmp = captureScaledBitmap(tw, th);
+        if (bmp == null) return;
+        try {
+            String pos = detectCode(bmp);
+            if (pos != null) {
+                Log.i(TAG, "SCAN: CODE " + pos + " frame=" + tw + "x" + th);
+                XposedBridge.log("[Scan] CODE " + pos + " frame=" + tw + "x" + th);
+            }
+        } finally {
+            bmp.recycle();
+        }
+    }
+
+    /**
+     * Half-res full-screen secure capture via
+     * ScreenCapture.captureDisplay(DisplayCaptureArgs) with
+     * setCaptureSecureLayers(true) + setAllowProtected(true). Scaling to the
+     * target size happens inside the capture, so the readback is cheap.
+     */
+    @SuppressLint("NewApi")
+    private static android.graphics.Bitmap captureScaledBitmap(int tw, int th) {
+        Object token = resolveDisplayToken();
+        if (token == null) return null;
+        try {
+            Class<?> sc = XposedHelpers.findClass("android.window.ScreenCapture", sysCl);
+            Class<?> builderCls = XposedHelpers.findClass(
+                    "android.window.ScreenCapture$DisplayCaptureArgs$Builder", sysCl);
+            Object builder = builderCls.getConstructor(android.os.IBinder.class).newInstance(token);
+            XposedHelpers.callMethod(builder, "setSize", tw, th);
+            XposedHelpers.callMethod(builder, "setCaptureSecureLayers", true);
+            XposedHelpers.callMethod(builder, "setAllowProtected", true);
+            Object args = XposedHelpers.callMethod(builder, "build");
+            Object buf = XposedHelpers.callStaticMethod(sc, "captureDisplay", args);
+            if (buf == null) return null;
+            Object hbObj = XposedHelpers.callMethod(buf, "getHardwareBuffer");
+            if (!(hbObj instanceof android.hardware.HardwareBuffer)) return null;
+            android.hardware.HardwareBuffer hb = (android.hardware.HardwareBuffer) hbObj;
+            try {
+                android.graphics.Bitmap bmp = android.graphics.Bitmap.wrapHardwareBuffer(hb, null);
+                if (bmp == null) return null;
+                android.graphics.Bitmap soft = bmp.copy(android.graphics.Bitmap.Config.ARGB_8888, false);
+                if (bmp != soft) bmp.recycle();
+                return soft;
+            } finally {
+                hb.close();
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "SCAN: capture failed: " + t.getClass().getSimpleName() + ": " + t.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Detects a QR (ZXing Detector, finder patterns only — no content decode).
+     * Returns "QR:x,y,w,h" in frame coords, or null when nothing was found.
+     */
+    private static String detectCode(android.graphics.Bitmap bmp) {
+        try {
+            int w = bmp.getWidth(), h = bmp.getHeight();
+            int[] pixels = new int[w * h];
+            bmp.getPixels(pixels, 0, w, 0, 0, w, h);
+            com.google.zxing.LuminanceSource src = new com.google.zxing.RGBLuminanceSource(w, h, pixels);
+            return detectQr(src);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** QR finder-pattern detection (no payload decode). Returns "QR:x,y,w,h" or null. */
+    private static String detectQr(com.google.zxing.LuminanceSource src) {
+        try {
+            com.google.zxing.BinaryBitmap bb = new com.google.zxing.BinaryBitmap(
+                    new com.google.zxing.common.HybridBinarizer(src));
+            com.google.zxing.common.BitMatrix matrix = bb.getBlackMatrix();
+            com.google.zxing.qrcode.detector.Detector det = new com.google.zxing.qrcode.detector.Detector(matrix);
+            com.google.zxing.common.DetectorResult res = det.detect();
+            com.google.zxing.ResultPoint[] pts = res.getPoints();
+            if (pts != null && pts.length >= 3) {
+                float minX = matrix.getWidth(), minY = matrix.getHeight(), maxX = 0, maxY = 0;
+                for (com.google.zxing.ResultPoint p : pts) {
+                    minX = Math.min(minX, p.getX());
+                    minY = Math.min(minY, p.getY());
+                    maxX = Math.max(maxX, p.getX());
+                    maxY = Math.max(maxY, p.getY());
+                }
+                return String.format(java.util.Locale.US, "QR:%d,%d,%d,%d",
+                        (int) minX, (int) minY, (int) (maxX - minX), (int) (maxY - minY));
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    /** DisplayManagerInternal via LocalServices (system_server). */
+    private static Object resolveDisplayManagerInternal() {
+        try {
+            Class<?> localServices = XposedHelpers.findClass(
+                    "com.android.server.LocalServices", sysCl);
+            Class<?> internal = XposedHelpers.findClass(
+                    "android.hardware.display.DisplayManagerInternal", sysCl);
+            java.lang.reflect.Method g = localServices.getMethod("getService", Class.class);
+            Object svc = g.invoke(null, internal);
+            return svc;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** DisplayManagerService instance, via the internal's outer class reference. */
+    private static Object resolveDmsInstance() {
+        if (fgDms != null) return fgDms;
+        Object internal = resolveDisplayManagerInternal();
+        if (internal == null) return null;
+        try {
+            Object dms = XposedHelpers.getObjectField(internal, "this$0");
+            if (dms != null) fgDms = dms;
+            return dms;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * Backup DMS source: hooks DisplayManagerService.getDisplayToken(int),
+     * which the DMS calls internally for any token use, and captures the
+     * instance from param.thisObject. Mirrors the proven WMS-capture pattern
+     * and is fully independent of LocalServices.
+     */
+    private static void installDmsCaptureHook() {
+        Class<?> dms = XposedHelpers.findClass(
+                "com.android.server.display.DisplayManagerService", sysCl);
+        XposedHelpers.findAndHookMethod(dms, "getDisplayToken", int.class,
+                new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                        if (fgDms == null && param.thisObject != null) {
+                            fgDms = param.thisObject;
+                            Log.d(TAG, "DMS: instance captured via getDisplayToken hook");
+                        }
+                    }
+                });
+        Log.i(TAG, "DMS: installDmsCaptureHook OK");
+    }
+
+    /**
+     * DisplayToken for Display 0. Primary: DisplayManagerService.getDisplayToken(0)
+     * (confirmed present on this ROM). Fallback: DisplayContent-based accessor
+     * (missing on this ROM, kept for AOSP parity).
+     */
+    private static Object resolveDisplayToken() {
+        Object dms = fgDms != null ? fgDms : resolveDmsInstance();
+        if (dms != null) {
+            try {
+                Object t = XposedHelpers.callMethod(dms, "getDisplayToken", 0);
+                if (t != null) return t;
+            } catch (Throwable ignored) {}
+        }
+        Object dc = resolveDisplayContent0();
+        if (dc == null) return null;
+        try {
+            Object t = XposedHelpers.callMethod(dc, "getDisplayToken");
+            if (t == null) {
+                t = XposedHelpers.getObjectField(dc, "mDisplayToken");
+            }
+            return t;
+        } catch (Throwable e) {
+            try {
+                return XposedHelpers.getObjectField(dc, "mDisplayToken");
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+    }
+
+    /** DisplayContent of display 0, via captured refs or a fresh WMS resolution. */
+    private static Object resolveDisplayContent0() {
+        if (fgDisplayContent != null) return fgDisplayContent;
+        Object wms = resolveWmsInstance();
+        if (wms == null) return null;
+        try {
+            Object root = XposedHelpers.getObjectField(wms, "mRoot");
+            if (root == null) return null;
+            Object dc = XposedHelpers.callMethod(root, "getDisplayContent", 0);
+            if (dc != null) fgDisplayContent = dc;
+            return dc;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** WindowManagerService instance, from the strongest captured source available. */
+    private static Object resolveWmsInstance() {
+        if (fgWms != null) return fgWms;
+        if (fgWmsFromStub != null) return fgWmsFromStub;
+        try {
+            Class<?> wms = Class.forName("com.android.server.wm.WindowManagerService");
+            java.lang.reflect.Method g = wms.getMethod("getInstance");
+            Object inst = g.invoke(null);
+            if (inst != null) {
+                fgWms = inst;
+                return inst;
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    /** Logical bounds of Display 0 (from DisplayContent). */
+    private static android.graphics.Rect resolveDisplayBounds() {
+        Object dc = resolveDisplayContent0();
+        if (dc == null) return null;
+        try {
+            Object b = XposedHelpers.callMethod(dc, "getBounds");
+            if (b instanceof android.graphics.Rect) return (android.graphics.Rect) b;
+        } catch (Throwable ignored) {}
+        return null;
     }
 
     // ── Greeze exemption ──────────────────────────────────────────────
@@ -1365,7 +1809,7 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
                     }
                 }
             }, filter, android.content.Context.RECEIVER_EXPORTED);
-            Log.i(TAG, "registerCommandReceiver: SUCCESS — 11 actions registered");
+            Log.i(TAG, "registerCommandReceiver: SUCCESS — 12 actions registered");
             // Pull the app's keeper binder: this receiver may register well after
             // the app process started, when its single-shot REGISTER_KEEPER was
             // already dropped. Ask it to (re)send so the death callback is linked
