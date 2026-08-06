@@ -34,8 +34,8 @@
     <string name="config_group_gesture">背屏手势（Beta）</string>
     <string name="config_group_qr_mirror">QR Mirror（Beta）</string>
     <string name="config_qr_mirror_title">QR Mirror</string>
-    <string name="config_qr_mirror_desc">将主屏付款码镜像到背屏显示</string>
-    <string name="config_qr_mirror_tips">开启后主屏出现付款码时，背屏将同步展示。涉及付款码隐私，请在安全环境使用。</string>
+    <string name="config_qr_mirror_desc">捕获主屏付款码并镜像到背屏显示</string>
+    <string name="config_qr_mirror_tips">可能增加耗电；涉及付款码隐私。</string>
     <string name="config_group_protection">进程保护</string>
     <string name="config_group_debug">调试</string>
     <string name="config_theme_mode_title">主题模式</string>

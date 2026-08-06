@@ -1,5 +1,7 @@
 v7.1 补充：系统熄屏事件感知（displayListener + 意图 flag）
 
+> **⚠️ 状态标记（2026-08-06）**：本文的 `pendingScreenOff` / `skipSleep` 双布尔 flag 已被 v10.2 的 `SleepIntent { NONE, OWNED, PROCESSING }` 单一枚举取代（见 `docs/ref/REFERENCE.md`）。`displayListener` 作为三类熄屏统一检测点的结论仍有效。
+
 ### 背景
 
 v7 原设计依赖 Hook 拦截 `goToSleepWithDisplayId` / `wakeUpWithDisplayId`（reason=6）来 relay 双击事件。但反编译确认：**超时息屏走 `PMS.dozePowerGroupLocked`，电源键息屏走 `PMS.goToSleepInternal`，二者均不经过 `BinderService`**，Hook 完全无法感知。导致系统超时/电源键熄屏后，状态机 `currentState` 与 hook 侧 `cachedState` 一起停留在过期值（如 `SERVICE_ONLY`），仅靠"Presentation 窗口存活 + lifecycle 自愈"兜底——大部分场景侥幸自洽，但存在具体缺口（超时后插电，`SERVICE_ONLY → OverlayRequest` 不 `screenOn()`，充电动画被不可见地吞掉）。

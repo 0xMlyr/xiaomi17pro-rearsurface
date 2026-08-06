@@ -19,6 +19,12 @@
 # (R8 usually keeps manifest classes automatically; explicit for safety)
 -keep class top.mlyr.rearsurface.MainActivity { *; }
 
+# ── QR scanner pipeline (ZXing) ────────────────────────────────────────
+# Referenced directly from SystemServiceHook (runs inside system_server via
+# the module classloader). Keep verbatim so the finder-pattern detection can
+# never be silently stripped/renamed by minification.
+-keep class com.google.zxing.** { *; }
+
 # If your project uses WebView with JS, uncomment the following
 # and specify the fully qualified class name to the JavaScript interface
 # class:

@@ -1,5 +1,8 @@
 # RearSurface — Xiaomi 17 Pro 背屏控制模块
 
+> **⚠️ 状态标记（2026-08-06）**：本文部分内容已过期，与当前代码不一致，权威参考为 `docs/ref/REFERENCE.md`。
+> 已知过期点：① 状态机现为 **7 态**（含 `GESTURE_MODE` / `OVERLAY_ON_GESTURE` / `BUSINESS_SERVICE`），非文中的 4 态；② 背屏手势服务已于 v8.4 实现，非"构想阶段"；③ 控制面板的"背屏唤醒/息屏按钮"已于 v10.2 移除（保留带参 `requestServiceOn(page)`）；④ "进程保活开关"已于 v9 移除（保活默认全开）；⑤ 已新增 v10 二维码镜像功能，`QRCodePage`/`LaunchPage` 未列入文末结构图。
+
 基于 LSPosed 的 Xiaomi 17 Pro 背屏完全控制系统。绕过系统权限壁垒，将背屏从官方封闭生态中解放为可自由编程的副显示屏。
 
 ---

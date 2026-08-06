@@ -1,5 +1,7 @@
 # SubDashboard v3 — 背屏完全控制
 
+> **⚠️ 状态标记（2026-08-06）**：本文"单一 APK 三重身份"架构已被 v4 架构分离取代；`wakeUpWithDisplayId`/`goToSleepWithDisplayId` 电源控制结论仍有效（当前调用方式见 `docs/ref/REFERENCE.md`）。
+
 ## 环境信息
 
 | 项目 | 值 |

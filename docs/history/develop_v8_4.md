@@ -1,5 +1,7 @@
 # SubDashboard v8.4 — 背屏手势服务：触摸捕获 → 注入管线打通（MVP）
 
+> **⚠️ 状态标记（2026-08-06）**：本文"v8.4.1 追加"节所述**手势通知 / 悬浮横幅 / 快捷开关均不存在于当前代码**（v9.3.2 审计确认文档超前）；`armThreshold` 默认值代码为 `30f`（广播缺省 15f），注入器字段见 `SystemServiceHook.java#RearGestureInjector`。触控板 MVP 与 `pointerId=0` 结论仍有效。
+
 ## 概述
 
 v8 主线目标（背屏手势服务）在 v8.1~v8.3 完成状态机（六态 + Keyguard 驱动）与 Greeze 冻结修复后回归。本版本完成三大里程碑：

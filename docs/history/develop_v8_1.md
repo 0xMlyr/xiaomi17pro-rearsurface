@@ -1,5 +1,7 @@
 # v8.1 状态机设计 — Keyguard 解锁状态驱动
 
+> **⚠️ 状态标记（2026-08-06）**：本文描述 v8.1 的 **6 态**模型，已被 v10.2 的 **7 态**（新增 `BUSINESS_SERVICE` 业务占用态）取代。本文的 Keyguard 驱动思想与 `euP` 定义仍有效，但完整转移表与事件以 `develop_v10_2.md` / `docs/ref/REFERENCE.md` 为准。
+
 ## 核心设计决策
 
 **取消对主屏 Display.state 的依赖。取消对电源按键事件的感知。状态机唯一的"主屏意图"输入信号是 AOSP Keyguard 解锁状态。**

@@ -1,5 +1,7 @@
 # 背屏状态机 — 完整状态转移测试矩阵
 
+> **⚠️ 状态标记（2026-08-06）**：本文基于 **6 态模型（v8）**，且依赖 `mainOn = HostPresentation.isMainScreenOn` 输入；当前代码为 **7 态**（新增 `BUSINESS_SERVICE`）且已**取消主屏 Display.state 依赖**、改由 Keyguard 解锁态驱动。本文矩阵仅作历史参考，当前转移语义以 `docs/ref/REFERENCE.md` 为准。
+
 > 基于 `RearDisplayStateMachine.kt` 当前代码（六态模型 v8）。  
 > `hDO+` = 系统超时/电源键导致背屏熄，主屏仍 ON。  
 > `hDO-` = 电源键导致双熄，主屏 OFF。  

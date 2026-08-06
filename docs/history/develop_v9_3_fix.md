@@ -1,5 +1,7 @@
 # SubDashboard v9.3 — 状态机业务入口补全 + powerSleep 修复
 
+> **⚠️ 状态标记（2026-08-06）**：本文 v9.3.2 审计列出的 H3/H4 已修复；"v8.4.1 手势通知/悬浮横幅"确认不存在（文档超前）的结论仍成立；死代码清单（`DashboardPage`/`ScreenViewDebug` 未注册、`ServiceTimeout` 占位、`ArtSwapContent` 等）与当前代码相符，可作清理依据。本文自身是历史审计记录，状态机现状以 `docs/ref/REFERENCE.md` 为准。
+
 > 日期：2026-08-04
 > 本文档记录 v9.2 之后的一轮代码审计与修复：状态机"业务主动控制入口"的补全（`requestServiceOn` / `requestServiceOff`）、快捷亮屏/息屏按钮修复，以及 `powerSleep` flag 从"潜伏从未生效"到"死锁事故"再到"最终修复"的完整历程。
 

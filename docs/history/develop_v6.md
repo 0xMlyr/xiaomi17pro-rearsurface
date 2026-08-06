@@ -1,5 +1,7 @@
 # SubDashboard v6 — 双层页面架构 + Binder 死亡回调保活
 
+> **⚠️ 状态标记（2026-08-06）**：本文 ServicePage/OverlayPage 双层架构与 Binder.linkToDeath 保活机制仍为当前架构基础；保活握手广播名为更名前旧命名（现 `top.mlyr.rearsurface.REGISTER_KEEPER` 等）。
+
 ## 环境信息
 
 | 项目 | 值 |

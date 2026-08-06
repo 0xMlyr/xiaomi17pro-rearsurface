@@ -1,5 +1,7 @@
 # 背屏双击失效根因分析报告 — MIUI GreezeManager 冻结机制
 
+> **⚠️ 状态标记（2026-08-06）**：本文报告的根因（Greeze 广播缓存）**已在 v8.3 修复**（`PolicyMaker.isAllowFreeze` + `GreezeManagerService.isRestrictReceiver` 两个 Hook 豁免，见 `docs/ref/REFERENCE.md`）。文中"修复方向"一节已被实现；本文作为根因取证记录仍有参考价值，但不再代表当前存在该 Bug。
+
 > 日期：2026-08-03
 > 设备：Xiaomi 17 Pro (25098PN5AC)，Android 16 (SDK 36)，HyperOS 3.0.315.0，KernelSU，LSPosed
 > 模块：SubDashboard (top.mlyr.subscreencenter / uid 10384)

@@ -1,5 +1,7 @@
 # SubDashboard v9.1 — UI 信息架构重构（状态/信息迁移 + 卡片适配修复）
 
+> **⚠️ 状态标记（2026-08-06）**：本文为 v9.1 历史记录，包名/组件名均为 v9.4 更名前的旧命名（`top.mlyr.subscreencenter` → 现 `top.mlyr.rearsurface`）。v9.2 的设置入口劫持（`miui.intent.action.rearscreen_setting` 重定向 + `updateHeaderList` 改名）与"背屏截屏"深链在当前代码中仍生效。
+
 > 日期：2026-08-04
 > 本次版本为纯 App 层（UI）调整，不涉及 `SubscreenHook.java` 与背屏渲染核心逻辑，无需重启手机，仅 `force-stop` + `am start` 生效。
 

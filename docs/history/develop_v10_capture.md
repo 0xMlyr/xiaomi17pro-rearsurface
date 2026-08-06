@@ -1,5 +1,7 @@
 # RearSurface v10 — 主屏捕获链路 Phase 0 探索记录（QR 镜像功能地基）
 
+> **⚠️ 状态标记（2026-08-06）**：本文为 Phase 0 探索记录，其"截图落盘走 App 外存"通道（`CAPTURE_RESULT` + 文件写入）已被 v10.1+ 的 **`QR_START`/`QR_FRAME`/`QR_STOP` + JPEG 广播**协议取代；扫描器门控（解锁即扫、无包白名单）与 `scheduleSyncScanner` 锁安全结论仍有效。QR 协议现状见 `docs/ref/REFERENCE.md`。
+
 > 日期：2026-08-06
 > 设备：Xiaomi 17 Pro (ffe270c8)，Android 16 (SDK 36) / HyperOS 3.0.315.0，KernelSU + LSPosed
 > 目标：v10「主屏二维码/条码自动镜像到背屏」的前置探索。本文记录两条已验证的通路（主屏焦点感知 + secure 内容捕获），以及 Phase 1 落地实现方案与全部踩坑。

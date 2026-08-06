@@ -191,13 +191,27 @@ public class SubScreenService extends Service {
             byte[] jpeg = intent.getByteArrayExtra("jpeg");
             if (jpeg != null && jpeg.length > 0) {
                 Bitmap bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
-                qrCodePage.updateQrImage(bmp);
+                qrCodePage.updateQrImage(bmp, intent.getIntExtra("modules", 0));
             }
             if (ACTION_QR_START.equals(action)) {
-                // BusinessStart is handled inside the state machine: it occupies
-                // in any state and registers the session for double-click re-entry.
-                if (stateMachine != null) {
-                    stateMachine.transition(new RearDisplayStateMachine.Event.BusinessStart(qrCodePage));
+                // Gate on the persisted switch: after the user disabled QR Mirror,
+                // ignore any in-flight QR_START so a broadcast race can never
+                // re-occupy the rear display right after the BusinessEnd teardown.
+                if (getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                        .getBoolean(KEY_QR_SCAN_ENABLED, false)) {
+                    // Unlock gate (P1): the scanner runs inside system_server and can
+                    // emit one QR_START from a frame captured just before the screen
+                    // turned off. "Auxiliary payment" only applies while the device is
+                    // UNLOCKED and showing the payment code — a late QR_START after
+                    // locking must not re-occupy (and wake) the rear display.
+                    if (keyguardManager != null && keyguardManager.isKeyguardLocked()) {
+                        return;
+                    }
+                    // BusinessStart is handled inside the state machine: it occupies
+                    // in any state and registers the session for double-click re-entry.
+                    if (stateMachine != null) {
+                        stateMachine.transition(new RearDisplayStateMachine.Event.BusinessStart(qrCodePage));
+                    }
                 }
             } else if (ACTION_QR_STOP.equals(action)) {
                 if (stateMachine != null) {

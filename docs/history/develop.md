@@ -1,5 +1,7 @@
 # HelloApp — Xiaomi 17 Pro 背屏开发 MVP
 
+> **⚠️ 状态标记（2026-08-06）**：本文为 v1 MVP 历史记录，包名 `com.example.helloapp` 已废弃。其中 `addWindowBegin`/`hasPermission` 权限绕过结论仍有效（当前实现见 `docs/ref/REFERENCE.md`）。
+
 ## 环境信息
 
 | 项目 | 值 |

@@ -1,5 +1,7 @@
 # SubDashboard v9 — UI 层重写（Miuix 设计语言 + REAREye 框架移植）
 
+> **⚠️ 状态标记（2026-08-06）**：本文为 v9 历史记录，文中键名/包名均为 v9.4 更名前的旧命名（如 `subscreen_module_active` → 现 `rearsurface_module_active`，`top.mlyr.subscreencenter` → 现 `top.mlyr.rearsurface`）。UI 架构（Miuix + 三 Tab + 悬浮导航）现状仍成立。当前命名契约见 `docs/ref/REFERENCE.md`。
+
 ## 概述
 
 v9 是对 APK UI 层的完整重写。此前 UI 是基于 Material3 的自绘控制面板，v9 将界面整体移植为基于 **Miuix（miuix.kmp）设计语言**的范式，框架与动效体系移植自同仓库中的 GPL-3.0 项目 REAREye（`Decompile File/REAREye-dev`）。本次重写不涉及背屏渲染（Presentation / Rive / 状态机）与 LSPosed Hook 的核心逻辑，仅在必要处做了接口适配。

@@ -1,5 +1,7 @@
 # SubDashboard v5 — 背屏多页面架构升级
 
+> **⚠️ 状态标记（2026-08-06）**：本文 Page/PageManager/HostPresentation 三层抽象为当前架构基础；切换顺序（onDetach→removeAllViews→addView→onAttach）仍为强制契约。包名/广播为更名前旧命名。
+
 ## 概述
 
 v5 的核心变更不是新增功能，而是**为背屏内容建立了一个可扩展的多页面框架**。在此之前，背屏只有一个硬编码的 `DashboardPresentation`——仪表盘 UI、数据采集、窗口管理全部耦合在一个 Java 类里。v5 将框架层和页面实现层彻底分离，使得添加新页面（标定画布、充电动画、WebView 等）成为增加一个独立文件的事。

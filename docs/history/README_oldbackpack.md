@@ -1,5 +1,7 @@
 # Xiaomi 17 Pro Sub-Screen Dashboard
 
+> **⚠️ 状态标记（2026-08-06）**：本文为早期（HelloApp 时期）README 存档，与当前 `README.md` 完全不同。文中包名/架构为历史状态，仅 `addWindowBegin` 权限绕过 Hook 链结论仍有效。
+
 An LSPosed-based module that unlocks the Xiaomi 17 Pro's rear sub-screen for third‑party content rendering via standard Android Presentation API.
 
 ## Overview

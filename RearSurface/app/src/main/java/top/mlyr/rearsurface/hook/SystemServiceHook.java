@@ -78,6 +78,8 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
     private static final long SCAN_INTERVAL_IDLE_MS = 2000L;   // 0.5fps detection
     private static final long SCAN_INTERVAL_TRACK_MS = 1000L;  // 1fps mirror
     private static final int QR_LOST_FRAMES = 3;               // consecutive misses to drop
+    private static final long SCAN_FAIL_BACKOFF_MS = 30000L;   // pause after persistent infra failures
+    private static final int SCAN_FAIL_BACKOFF_STREAK = 3;     // consecutive infra failures before backoff
     private static final String ACTION_QR_START = "top.mlyr.rearsurface.QR_START";
     private static final String ACTION_QR_FRAME = "top.mlyr.rearsurface.QR_FRAME";
     private static final String ACTION_QR_STOP = "top.mlyr.rearsurface.QR_STOP";
@@ -85,7 +87,9 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
     private static volatile boolean scanning;        // scanner currently active
     private static volatile boolean tracking;        // a QR is being mirrored (1fps)
     private static int qrMissCount;                  // consecutive no-QR passes while tracking
-    private static long scanSeq;                     // scan pass counter (diagnostics)
+    private static int scanFailStreak;               // consecutive infra failures (backoff + qr_capture status)
+    private static int captureFailCounter;           // throttles captureInternal failure logging
+    private static volatile boolean scannerSyncPending;  // coalesce deferred syncScanner (never inside WMS lock)
     private static android.os.HandlerThread scanThread;
     private static android.os.Handler scanHandler;
     private static volatile Object fgDms;            // DisplayManagerService instance (capture path)
@@ -513,9 +517,10 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
     /**
      * WMS-level focus callback: DisplayContentStubImpl.focusChangedLw fires for
      * EVERY display; we keep only display 0 (main). Runs under the WMS global
-     * lock, so this path only does cheap reads + logging — no IPC, no broadcasts
-     * (see the v9.3 deadlock lesson in markPowerSleep). XposedBridge.log is
-     * deferred to the main looper below for the same reason.
+     * lock, so this path only does cheap field captures — no IPC, no broadcasts,
+     * no Keyguard queries (see the v9.3 deadlock lesson in markPowerSleep).
+     * Any scanner re-evaluation is deferred to the main looper via
+     * [scheduleSyncScanner].
      */
     private static void installForegroundFocusWatcher() {
         Class<?> dcsImpl = XposedHelpers.findClass(
@@ -545,7 +550,7 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
                                 Object svc = XposedHelpers.getObjectField(param.thisObject, "mService");
                                 if (svc != null) fgWmsFromStub = svc;
                             } catch (Throwable ignored) {}
-                            syncScanner();
+                            scheduleSyncScanner();
                         } catch (Throwable ignored) {}
                     }
                 });
@@ -557,6 +562,8 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
      * fires for the default display (Display 0). Independent of the WMS stub
      * hook above. Also captures the WindowManagerService instance so the
      * polling fallback can resolve DisplayContent(0) on its own.
+     * The `Lw` suffix means the WMS lock is held here too — the scanner
+     * re-evaluation is deferred to the main looper ([scheduleSyncScanner]).
      */
     private static void installPwmFocusWatcher() {
         Class<?> basePwm = XposedHelpers.findClass(
@@ -576,7 +583,7 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
                                 Object wms = XposedHelpers.getObjectField(param.thisObject, "mWindowManager");
                                 if (wms != null) fgWms = wms;
                             } catch (Throwable ignored) {}
-                            syncScanner();
+                            scheduleSyncScanner();
                         } catch (Throwable ignored) {}
                     }
                 });
@@ -648,6 +655,7 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
         if (want) {
             Log.i(TAG, "SCAN: enabled (unlocked)");
             XposedBridge.log("[Scan] enabled (unlocked)");
+            scanFailStreak = 0;   // fresh start: drop any accumulated backoff/status
             ensureScanHandler();
             if (scanHandler != null) {
                 scanHandler.removeCallbacks(ScanRunnable);
@@ -669,6 +677,39 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
             if (scanHandler != null) scanHandler.removeCallbacks(ScanRunnable);
         }
     }
+
+    /**
+     * Defers [syncScanner] to the main looper, coalescing bursty calls.
+     *
+     * Must be used from lock-holding contexts: `focusChangedLw` and
+     * `onDefaultDisplayFocusChangedLw` run while the WMS global lock is held,
+     * and syncScanner does a Keyguard binder query, may send QR_STOP and calls
+     * XposedBridge.log — all forbidden under the lock (v9.3 deadlock lesson).
+     * The hooks capture only cheap fields; the scanner re-evaluation happens here.
+     */
+    private static void scheduleSyncScanner() {
+        if (scannerSyncPending) return;
+        scannerSyncPending = true;
+        try {
+            if (scanSyncHandler == null) {
+                scanSyncHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+            }
+            scanSyncHandler.post(scanSyncRunner);
+        } catch (Throwable t) {
+            scannerSyncPending = false;
+        }
+    }
+
+    private static android.os.Handler scanSyncHandler;
+    private static final Runnable scanSyncRunner = new Runnable() {
+        @Override
+        public void run() {
+            scannerSyncPending = false;
+            try {
+                syncScanner();
+            } catch (Throwable ignored) {}
+        }
+    };
 
     // ── QR/barcode scanner (v10 Phase 1) ────────────────────────────
 
@@ -693,34 +734,53 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
             } catch (Throwable ignored) {}
             if (scanning) {
                 try {
-                    scanHandler.postDelayed(this,
-                            tracking ? SCAN_INTERVAL_TRACK_MS : SCAN_INTERVAL_IDLE_MS);
+                    scanHandler.postDelayed(this, scanNextDelay());
                 } catch (Throwable ignored) {}
             }
         }
     };
 
+    /** Scan loop cadence: back off hard after persistent infra failures. */
+    private static long scanNextDelay() {
+        if (scanFailStreak >= SCAN_FAIL_BACKOFF_STREAK) {
+            return SCAN_FAIL_BACKOFF_MS;
+        }
+        return tracking ? SCAN_INTERVAL_TRACK_MS : SCAN_INTERVAL_IDLE_MS;
+    }
+
     /** One scan pass: half-res full-screen detect + full-res QR crop mirror. */
     private static void scanOnce() {
-        XposedBridge.log("[Scan] pass " + (++scanSeq) + (tracking ? " (track)" : ""));
+        // QR_SCAN-disable arrives asynchronously; bail immediately once seen so
+        // no in-flight QR_START is emitted after the user turned the mirror off.
+        if (!qrScanEnabled) return;
         android.graphics.Rect bounds = resolveDisplayBounds();
-        if (bounds == null) return;
+        if (bounds == null) {
+            onScanInfraFailure("bounds null");
+            return;
+        }
         int tw = Math.max(1, bounds.width() / 2);
         int th = Math.max(1, bounds.height() / 2);
         android.graphics.Bitmap bmp = captureScaledBitmap(tw, th);
-        if (bmp == null) return;
+        if (bmp == null) {
+            onScanInfraFailure("capture null");
+            return;
+        }
         try {
             int[] qr = parseQrRect(detectCode(bmp));
             if (qr != null) {
+                onScanInfraOk();
                 qrMissCount = 0;
                 boolean first = !tracking;
                 if (first) {
                     tracking = true;
-                    Log.i(TAG, "SCAN: QR LOCK rect=" + qr[0] + "," + qr[1] + "," + qr[2] + "," + qr[3]);
-                    XposedBridge.log("[Scan] QR LOCK " + qr[0] + "," + qr[1] + "," + qr[2] + "," + qr[3]);
+                    Log.i(TAG, "SCAN: QR LOCK rect=" + qr[0] + "," + qr[1] + "," + qr[2] + "," + qr[3] + " n=" + qr[4]);
+                    XposedBridge.log("[Scan] QR LOCK " + qr[0] + "," + qr[1] + "," + qr[2] + "," + qr[3] + " n=" + qr[4]);
+                    HookStatus.report(HookStatus.KEY_SYSTEM, "qr_detect",
+                            HookStatus.STATE_OK, null);
                 }
                 sendQrCrop(qr, bounds, first);
             } else {
+                // No code found is the normal idle outcome, not an infra failure.
                 qrMissCount++;
                 if (tracking && qrMissCount >= QR_LOST_FRAMES) {
                     tracking = false;
@@ -735,14 +795,43 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
         }
     }
 
-    /** Parses "QR:x,y,w,h" (half-res frame coords) → int[4], or null. */
+    /**
+     * Capture-infrastructure failure: increments the failure streak for backoff,
+     * reports the runtime health tag only on state flips and throttles the log
+     * spam. A single recovery resets the streak and clears the error status —
+     * so the settings-page HookStatus card can distinguish "scanner broken" from
+     * "scanner idle", instead of silently no-op'ing every pass.
+     */
+    private static void onScanInfraFailure(String reason) {
+        scanFailStreak++;
+        if (scanFailStreak == 1) {
+            HookStatus.report(HookStatus.KEY_SYSTEM, "qr_capture",
+                    HookStatus.STATE_RETRY, reason);
+        } else if (scanFailStreak >= SCAN_FAIL_BACKOFF_STREAK) {
+            HookStatus.report(HookStatus.KEY_SYSTEM, "qr_capture",
+                    HookStatus.STATE_ERR, "fail x" + scanFailStreak + ": " + reason);
+        }
+        if ((scanFailStreak & 0x3F) == 1 || scanFailStreak <= 4) {
+            Log.w(TAG, "SCAN: infra fail #" + scanFailStreak + ": " + reason);
+        }
+    }
+
+    private static void onScanInfraOk() {
+        if (scanFailStreak == 0) return;
+        scanFailStreak = 0;
+        HookStatus.report(HookStatus.KEY_SYSTEM, "qr_capture", HookStatus.STATE_OK, null);
+        Log.i(TAG, "SCAN: capture recovered");
+    }
+
+    /** Parses "QR:x,y,w,h,n" (half-res frame coords + version modules) → int[5], or null. */
     private static int[] parseQrRect(String pos) {
         if (pos == null || !pos.startsWith("QR:")) return null;
         String[] parts = pos.substring(3).split(",");
-        if (parts.length != 4) return null;
-        int[] r = new int[4];
+        if (parts.length < 4) return null;
+        int[] r = new int[5];
         try {
             for (int i = 0; i < 4; i++) r[i] = Integer.parseInt(parts[i].trim());
+            r[4] = parts.length >= 5 ? Integer.parseInt(parts[4].trim()) : 0;
             return r;
         } catch (Throwable t) {
             return null;
@@ -750,18 +839,19 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
     }
 
     /**
-     * Full-res sourceCrop of the QR region (half-res rect ×2 + quiet-zone
-     * padding, clamped to the display), JPEG-encoded and broadcast to the app
-     * as QR_START (first frame) or QR_FRAME (tracking refresh).
+     * Full-res sourceCrop of the QR region (half-res rect ×2, already padded
+     * with the code extent + 4-module quiet zone by detectQr; clamped to the
+     * display), JPEG-encoded and broadcast to the app as QR_START (first frame)
+     * or QR_FRAME (tracking refresh). The QR version module count is sent along
+     * so the app can render at a fixed displayed module size (QRCodePage).
      */
     private static void sendQrCrop(int[] qr, android.graphics.Rect bounds, boolean start) {
         try {
             int x = qr[0] * 2, y = qr[1] * 2, w = qr[2] * 2, h = qr[3] * 2;
-            int pad = Math.max(8, (int) (Math.max(w, h) * 0.08f));
-            int cx = Math.max(0, x - pad);
-            int cy = Math.max(0, y - pad);
-            int cx2 = Math.min(bounds.width(), x + w + pad);
-            int cy2 = Math.min(bounds.height(), y + h + pad);
+            int cx = Math.max(0, x);
+            int cy = Math.max(0, y);
+            int cx2 = Math.min(bounds.width(), x + w);
+            int cy2 = Math.min(bounds.height(), y + h);
             int cw = cx2 - cx, ch = cy2 - cy;
             if (cw <= 0 || ch <= 0) return;
             android.graphics.Bitmap crop = captureSourceCrop(cx, cy, cw, ch);
@@ -777,6 +867,7 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
                         start ? ACTION_QR_START : ACTION_QR_FRAME);
                 i.addFlags(android.content.Intent.FLAG_RECEIVER_FOREGROUND);
                 i.putExtra("jpeg", jpeg);
+                i.putExtra("modules", qr.length > 4 ? qr[4] : 0);
                 sc.sendBroadcast(i);
             } finally {
                 crop.recycle();
@@ -833,7 +924,10 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
                 hb.close();
             }
         } catch (Throwable t) {
-            Log.w(TAG, "SCAN: capture failed: " + t.getClass().getSimpleName() + ": " + t.getMessage());
+            // Throttled: a persistent infra failure must not flood logcat at 0.5-1fps.
+            if ((++captureFailCounter & 0x3F) == 1 || captureFailCounter <= 4) {
+                Log.w(TAG, "SCAN: capture failed: " + t.getClass().getSimpleName() + ": " + t.getMessage());
+            }
             return null;
         }
     }
@@ -864,7 +958,21 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
         }
     }
 
-    /** QR finder-pattern detection (no payload decode). Returns "QR:x,y,w,h" or null. */
+    /**
+     * QR finder-pattern detection (no payload decode). Returns "QR:x,y,w,h,n"
+     * (half-res frame coords + version module count N) or null when nothing
+     * was found.
+     *
+     * The rect already includes the full code extent + a 4-module quiet zone:
+     *   Preferred path — affine reconstruction from the three finder centers
+     *   and the sampled version dimension N (getBits().getWidth()). The raw
+     *   finder-CENTER bounding box is (N-7)² modules (centers sit 3.5 modules
+     *   inside the code edges), which clips every edge; mapping the module
+     *   corners (0,0)(N,0)(0,N)(N,N) to image space yields the true code
+     *   rectangle for any version. Quiet zone is added in module units.
+     *   Fallback — the old center-point box + legacy 8% margin (N unknown → 0),
+     *   if the affine path is unusable (missing bits / degenerate / non-finite).
+     */
     private static String detectQr(com.google.zxing.LuminanceSource src) {
         try {
             com.google.zxing.BinaryBitmap bb = new com.google.zxing.BinaryBitmap(
@@ -873,17 +981,90 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
             com.google.zxing.qrcode.detector.Detector det = new com.google.zxing.qrcode.detector.Detector(matrix);
             com.google.zxing.common.DetectorResult res = det.detect();
             com.google.zxing.ResultPoint[] pts = res.getPoints();
-            if (pts != null && pts.length >= 3) {
-                float minX = matrix.getWidth(), minY = matrix.getHeight(), maxX = 0, maxY = 0;
-                for (com.google.zxing.ResultPoint p : pts) {
-                    minX = Math.min(minX, p.getX());
-                    minY = Math.min(minY, p.getY());
-                    maxX = Math.max(maxX, p.getX());
-                    maxY = Math.max(maxY, p.getY());
+            if (pts == null || pts.length < 3) return null;
+
+            // Preferred path: exact code rectangle via affine reconstruction.
+            // The screen capture is (near-)affine, so with TL↔(3.5,3.5),
+            // TR↔(N-3.5,3.5), BL↔(3.5,N-3.5) in module space, any module (mx,my)
+            // maps to  tl + (mx-3.5)*u + (my-3.5)*v  with
+            //   u = (TR-TL)/(N-7),  v = (BL-TL)/(N-7).
+            // Mapping the module corners (0,0)(N,0)(0,N)(N,N) yields the true code
+            // rectangle — the finder-CENTER box is only (N-7)² modules and clips
+            // ~3.5 modules off every edge. The two edge vectors are interchangeable
+            // for an AABB, so only the top-left (right-angle) vertex matters.
+            com.google.zxing.common.BitMatrix bits = res.getBits();
+            int n = bits != null ? bits.getWidth() : 0;
+            if (n > 7 && pts.length >= 3) {
+                try {
+                    float[][] p = new float[3][2];
+                    for (int i = 0; i < 3; i++) {
+                        p[i][0] = pts[i].getX();
+                        p[i][1] = pts[i].getY();
+                    }
+                    // Top-left finder = the vertex with the smallest sum of
+                    // distances to the other two (the right-angle corner).
+                    int tl = 0;
+                    float best = Float.MAX_VALUE;
+                    for (int i = 0; i < 3; i++) {
+                        float d = (float) (Math.hypot(p[(i + 1) % 3][0] - p[i][0], p[(i + 1) % 3][1] - p[i][1])
+                                + Math.hypot(p[(i + 2) % 3][0] - p[i][0], p[(i + 2) % 3][1] - p[i][1]));
+                        if (d < best) {
+                            best = d;
+                            tl = i;
+                        }
+                    }
+                    float tlx = p[tl][0], tly = p[tl][1];
+                    float div = n - 7f;
+                    float ux = (p[(tl + 1) % 3][0] - tlx) / div;
+                    float uy = (p[(tl + 1) % 3][1] - tly) / div;
+                    float vx = (p[(tl + 2) % 3][0] - tlx) / div;
+                    float vy = (p[(tl + 2) % 3][1] - tly) / div;
+                    float[][] corner = {
+                            {tlx - 3.5f * ux - 3.5f * vx, tly - 3.5f * uy - 3.5f * vy},          // (0,0)
+                            {tlx + (n - 3.5f) * ux - 3.5f * vx, tly + (n - 3.5f) * uy - 3.5f * vy}, // (N,0)
+                            {tlx - 3.5f * ux + (n - 3.5f) * vx, tly - 3.5f * uy + (n - 3.5f) * vy}, // (0,N)
+                            {tlx + (n - 3.5f) * ux + (n - 3.5f) * vx, tly + (n - 3.5f) * uy + (n - 3.5f) * vy}, // (N,N)
+                    };
+                    boolean finite = true;
+                    for (float[] c : corner) {
+                        if (!Float.isFinite(c[0]) || !Float.isFinite(c[1])) { finite = false; break; }
+                    }
+                    if (finite) {
+                        float minX = Math.min(Math.min(corner[0][0], corner[1][0]),
+                                Math.min(corner[2][0], corner[3][0]));
+                        float minY = Math.min(Math.min(corner[0][1], corner[1][1]),
+                                Math.min(corner[2][1], corner[3][1]));
+                        float maxX = Math.max(Math.max(corner[0][0], corner[1][0]),
+                                Math.max(corner[2][0], corner[3][0]));
+                        float maxY = Math.max(Math.max(corner[0][1], corner[1][1]),
+                                Math.max(corner[2][1], corner[3][1]));
+                        float modulePx = (float) Math.hypot(ux, uy);
+                        if (Float.isFinite(modulePx) && modulePx > 0f) {
+                            float pad = 4f * modulePx;   // 4-module quiet zone
+                            return String.format(java.util.Locale.US, "QR:%d,%d,%d,%d,%d",
+                                    (int) (minX - pad), (int) (minY - pad),
+                                    (int) (maxX - minX + 2f * pad), (int) (maxY - minY + 2f * pad),
+                                    n);
+                        }
+                    }
+                } catch (Throwable ignored) {
+                    // fall through to the center-point fallback below
                 }
-                return String.format(java.util.Locale.US, "QR:%d,%d,%d,%d",
-                        (int) minX, (int) minY, (int) (maxX - minX), (int) (maxY - minY));
             }
+
+            // Fallback: finder-center bounding box + legacy 8% margin.
+            float minX = matrix.getWidth(), minY = matrix.getHeight(), maxX = 0, maxY = 0;
+            for (com.google.zxing.ResultPoint p : pts) {
+                minX = Math.min(minX, p.getX());
+                minY = Math.min(minY, p.getY());
+                maxX = Math.max(maxX, p.getX());
+                maxY = Math.max(maxY, p.getY());
+            }
+            float bw = maxX - minX, bh = maxY - minY;
+            float pad = Math.max(8f, Math.max(bw, bh) * 0.08f);
+            return String.format(java.util.Locale.US, "QR:%d,%d,%d,%d,%d",
+                    (int) (minX - pad), (int) (minY - pad),
+                    (int) (bw + 2f * pad), (int) (bh + 2f * pad), 0);
         } catch (Throwable ignored) {}
         return null;
     }
@@ -985,19 +1166,15 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
         }
     }
 
-    /** WindowManagerService instance, from the strongest captured source available. */
+    /**
+     * WindowManagerService instance, from the strongest captured source available:
+     * the PWM focus hook (fgWms) or the WMS focus hook (fgWmsFromStub).
+     * NOTE: the WindowManagerService.getInstance() reflection fallback is NOT used —
+     * it was marked deprecated in the v10 capture exploration and is unreliable.
+     */
     private static Object resolveWmsInstance() {
         if (fgWms != null) return fgWms;
         if (fgWmsFromStub != null) return fgWmsFromStub;
-        try {
-            Class<?> wms = Class.forName("com.android.server.wm.WindowManagerService");
-            java.lang.reflect.Method g = wms.getMethod("getInstance");
-            Object inst = g.invoke(null);
-            if (inst != null) {
-                fgWms = inst;
-                return inst;
-            }
-        } catch (Throwable ignored) {}
         return null;
     }
 
@@ -1730,6 +1907,17 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
             // pull-up or manual open), so this reset is always self-healing.
             cachedState = "OFF";
             gestureCaptureEnabled = false;
+            // The QR scanner runs inside system_server and outlives the app process.
+            // Reset its mirror state so a restarted app re-arms cleanly: if `tracking`
+            // stayed true across the death, the first re-scan would emit QR_FRAME
+            // instead of QR_START and the payment-code mirror would never re-occupy
+            // (same class of bug as the v10.2 lock-stop tracking reset). Stopping the
+            // scanner also avoids capturing/broadcasting to a dead app; the restarted
+            // app re-enables it via its own restoreQrScanState().
+            qrScanEnabled = false;
+            tracking = false;
+            qrMissCount = 0;
+            scanning = false;
 
             android.content.Context ctx = keeperCtx != null ? keeperCtx.get() : null;
             if (ctx == null) {

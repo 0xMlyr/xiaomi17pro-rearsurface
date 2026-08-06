@@ -1,5 +1,7 @@
 # SubDashboard v7 — 事件驱动状态机架构
 
+> **⚠️ 状态标记（2026-08-06）**：本文描述的是 v7 时期 **4 态**状态机，已被 v8.1（6 态）→ v10.2（**7 态**，含 `BUSINESS_SERVICE`）连续取代。当前权威见 `docs/ref/REFERENCE.md`，转移表以 `develop_v10_2.md` 为准。
+
 ## 概述
 
 v7 是一次架构层面的重构。此前背屏系统没有统一的状态管理——四个布尔字段（`overlayActive`、`overlayStandaloneMode`、`chargingNotified`、`chargingFromSleep`）散落在 SubscreenHook、HostPresentation、SubScreenService 三处，通过广播和字段读写作"绳结式通信"。v7 引入 `RearDisplayStateMachine` 作为唯一的状态裁决中心，所有页面创建销毁、显示电源控制、事件路由均由状态机统一调度。

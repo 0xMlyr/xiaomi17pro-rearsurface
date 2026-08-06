@@ -1,5 +1,7 @@
 # SubDashboard v4 — 背屏完全控制 + 架构分离
 
+> **⚠️ 状态标记（2026-08-06）**：本文架构分离结论为当前架构基础；但文中包名/广播均为 v9.4 更名前的旧命名（`top.mlyr.subscreencenter` → 现 `top.mlyr.rearsurface`）。亮度 Binder 事务码 16777200/01/02/14 与畸形接口令牌仍有效（见 `docs/ref/REFERENCE.md`）。
+
 ## 概述
 
 SubDashboard 是 Xiaomi 17 Pro 背屏的全功能控制与监控模块。v4 实现了**架构分离**：LSPosed 模块专职权限绕过与电源控制，独立 APK 承载全部业务逻辑。

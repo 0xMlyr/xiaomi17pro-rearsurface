@@ -1,5 +1,7 @@
 # RearSurface v10.1 — 状态机第 7 态（业务占用） + 二维码捕获与展示（开发暂停存档）
 
+> **⚠️ 状态标记（2026-08-06）**：本文所述 `qrPresent` 协调 flag 已被 v10.2 消灭（收编进状态机 `sessionPage`）；Bug 1（恢复前态失败→黑屏）已在 v10.2 通过 `keyguardProvider` 现查修复；QR 显示归一化最终形态（406px 固定码 / 80px 静区 / OFFSET_X_PX=130）见 v10.3 与 `docs/ref/REFERENCE.md`。
+
 > 日期：2026-08-06
 > 设备：Xiaomi 17 Pro (ffe270c8)，Android 16 (SDK 36) / HyperOS 3.0.315.0，KernelSU + LSPosed
 > 状态：**开发暂停**。功能链路（解锁扫描 → QR 识别 → 全分辨率裁剪 → 背屏展示）已基本跑通；但状态机设计出现早期失控隐患（栈≈session 语义未定型、布尔 flag 蔓延、广播依赖脆弱），暂停以重新梳理架构。
