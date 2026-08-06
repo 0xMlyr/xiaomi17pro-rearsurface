@@ -11,13 +11,25 @@ import android.view.Display
 /**
  * Single-authority state machine for the rear display.
  *
- * Six states driven by Keyguard unlock state (not Display.state):
- *   OFF | OVERLAY_ONLY | SERVICE_ONLY | OVERLAY_ON_SERVICE | GESTURE_MODE | OVERLAY_ON_GESTURE
+ * Seven states driven by Keyguard unlock state (not Display.state):
+ *   OFF | OVERLAY_ONLY | SERVICE_ONLY | OVERLAY_ON_SERVICE | GESTURE_MODE |
+ *   OVERLAY_ON_GESTURE | BUSINESS_SERVICE
+ * BUSINESS_SERVICE is a modal "business page temporarily takes over the rear
+ * display": overlays are suppressed, and the business exit (requestServiceOff)
+ * restores the prior state/page; user/system off-intent (double-tap, power,
+ * display-off) discards the stack and falls to the nearest black state.
  */
 class RearDisplayStateMachine(
     private val ctx: Context,
     private val host: HostPresentation,
-    private val homePageSupplier: (android.view.Display) -> ServicePage
+    private val homePageSupplier: (android.view.Display) -> ServicePage,
+    /**
+     * Live source of "is the user present" (device unlocked). Queried at every
+     * decision point instead of trusting a broadcast-synced cache — a stale
+     * cache (ACTION_USER_PRESENT delayed/dropped) previously broke the
+     * BUSINESS_SERVICE prior-state restore (v10.1 Bug 1).
+     */
+    private val keyguardProvider: () -> Boolean
 ) {
     companion object {
         private const val TAG = "RDSM"
@@ -47,13 +59,20 @@ class RearDisplayStateMachine(
         SERVICE_ONLY,
         OVERLAY_ON_SERVICE,
         GESTURE_MODE,
-        OVERLAY_ON_GESTURE
+        OVERLAY_ON_GESTURE,
+        BUSINESS_SERVICE
     }
 
     var currentState: State = State.OFF
         private set
 
-    private val isUserPresent: Boolean get() = host.isUserPresent
+    /**
+     * True when the user is actively using the device. Queried LIVE at decision
+     * time from the injected keyguard provider — never a broadcast-synced cache.
+     * A stale cached value (e.g. ACTION_USER_PRESENT never delivered) previously
+     * stuck this at false and broke BUSINESS_SERVICE restore (v10.1 Bug 1).
+     */
+    private val isUserPresent: Boolean get() = keyguardProvider()
     private val effectiveUserPresent: Boolean get() = gestureEnabled && isUserPresent
     var gestureEnabled = false
         private set
@@ -89,26 +108,53 @@ class RearDisplayStateMachine(
             }
         }
 
-        if (currentState != old) {
-            applyKeepAwake(currentState, old)
-            notifyState(currentState)
-        }
+        finalizeStateChange(old)
     }
     private val handler = Handler(Looper.getMainLooper())
     private var overlayTimeout: Runnable? = null
     private var serviceTimeout: Runnable? = null
     private var pendingOverlay: OverlayPage? = null
-    private var pendingScreenOff = false
-    private var skipSleep = false
 
-    private val gestureStates = setOf(State.GESTURE_MODE, State.OVERLAY_ON_GESTURE)
+    /**
+     * Ownership/processing state of the rear-display sleep path. Replaces the
+     * former `pendingScreenOff` / `skipSleep` pair with one documented intent:
+     *   NONE       — no pending sleep intent.
+     *   OWNED      — we sent the SLEEP broadcast; the next display-off callback is ours.
+     *   PROCESSING — inside [handleDisplayOff]: suppress any nested sleep emission.
+     */
+    private var sleepIntent = SleepIntent.NONE
+
+    private enum class SleepIntent { NONE, OWNED, PROCESSING }
+
+    /**
+     * Page of the currently active external business session (e.g. the QR
+     * mirror). Non-null while the session is present. While present but NOT
+     * displayed, a UserDoubleClick re-enters the occupy modal instead of the
+     * normal semantics; while displayed, the double-click dismisses it.
+     * This lifts the app-side `qrPresent` coordination flag into the state
+     * machine (v10.1 coordination-spill cleanup).
+     */
+    private var sessionPage: ServicePage? = null
+
+    private val keepAwakeStates = setOf(
+        State.GESTURE_MODE, State.OVERLAY_ON_GESTURE, State.BUSINESS_SERVICE
+    )
+
+    // Business-occupy modal state: snapshots the prior context and restores it
+    // on business exit; user/system off-intent discards it.
+    private data class PriorStack(val state: State, val page: ServicePage?)
+
+    private var priorStack: PriorStack? = null
+
+    /** Notified on every entry/exit of BUSINESS_SERVICE (page-level side effects). */
+    var onOccupyChanged: ((Boolean, ServicePage?) -> Unit)? = null
 
     private fun applyKeepAwake(newState: State, oldState: State) {
-        val wasGesture = oldState in gestureStates
-        val isGesture = newState in gestureStates
-        if (isGesture && !wasGesture) {
+        val wasKeepAwake = oldState in keepAwakeStates
+        val isKeepAwake = newState in keepAwakeStates
+        if (isKeepAwake && !wasKeepAwake) {
             host.setStateKeepAwake(true)
-        } else if (!isGesture && wasGesture) {
+        } else if (!isKeepAwake && wasKeepAwake) {
             host.setStateKeepAwake(false)
         }
     }
@@ -117,6 +163,15 @@ class RearDisplayStateMachine(
 
     fun transition(event: Event) {
         val old = currentState
+
+        // Business-session double-click: while an external session (e.g. QR
+        // mirror) is present but not displayed, a double-click re-enters the
+        // occupy modal instead of the normal double-click semantics.
+        if (event is Event.UserDoubleClick && sessionPage != null && currentState != State.BUSINESS_SERVICE) {
+            occupyPage(sessionPage!!)
+            return
+        }
+
         val display = host.getRearDisplay()
 
         Log.d(TAG, "event=$event from $old")
@@ -313,13 +368,18 @@ class RearDisplayStateMachine(
                 }
                 else -> {}
             }
+
+            State.BUSINESS_SERVICE -> when (event) {
+                is Event.OverlayRequest -> {}
+                is Event.UserDoubleClick -> exitOccupied(restore = false)
+                is Event.ServiceOff -> exitOccupied(restore = true)
+                is Event.UserPresent, is Event.UserAway -> {}
+                else -> {}
+            }
         }
 
         Log.d(TAG, " → $currentState")
-        if (currentState != old) {
-            applyKeepAwake(currentState, old)
-            notifyState(currentState)
-        }
+        finalizeStateChange(old)
     }
 
     // ── Business request API ────────────────────────────────────────
@@ -332,16 +392,61 @@ class RearDisplayStateMachine(
         transition(Event.ServiceRequest(page))
     }
 
-    /** Collapse all content and fall into the black-screen state. */
+    /**
+     * Occupy the rear display with a business page (modal). Overlays are
+     * suppressed while occupied; requestServiceOff() restores the prior state
+     * or page. User/system off-intent (double-tap, power, display-off) discards
+     * the stack and falls to the nearest black state (GESTURE_MODE / OFF).
+     */
+    fun requestServiceOccupy(page: ServicePage) {
+        if (currentState == State.BUSINESS_SERVICE) {
+            showService(page)   // replace page, keep the prior stack
+            return
+        }
+        occupyPage(page)
+    }
+
+    /**
+     * Registers/clears the page of an external business session (e.g. the QR
+     * mirror). While set, a UserDoubleClick re-enters the occupy modal when the
+     * page is not currently displayed, so the app no longer needs to keep its
+     * own session-present flag.
+     */
+    fun setBusinessSession(page: ServicePage?) {
+        sessionPage = page
+    }
+
+    /** Enters the BUSINESS_SERVICE modal with the given page. */
+    private fun occupyPage(page: ServicePage) {
+        priorStack = PriorStack(currentState, host.getCurrentServicePage())
+        val old = currentState
+        dismissAllContent()
+        screenOn()
+        showService(page)
+        currentState = State.BUSINESS_SERVICE
+        finalizeStateChange(old)
+        onOccupyChanged?.invoke(true, page)
+    }
+
+    /**
+     * Collapse all content and fall into the black-screen state. When in
+     * BUSINESS_SERVICE this is the business exit: restore the prior context.
+     */
     fun requestServiceOff() {
-        transition(Event.ServiceOff)
+        if (currentState == State.BUSINESS_SERVICE) {
+            val old = currentState
+            exitOccupied(restore = true)
+            finalizeStateChange(old)
+        } else {
+            transition(Event.ServiceOff)
+        }
     }
 
     // ── System-initiated display-off ──────────────────────────────
 
     fun handleDisplayOff() {
-        if (pendingScreenOff) {
-            pendingScreenOff = false
+        if (sleepIntent == SleepIntent.OWNED) {
+            sleepIntent = SleepIntent.NONE
             return
         }
 
@@ -351,40 +456,44 @@ class RearDisplayStateMachine(
 
         Log.d(TAG, "handleDisplayOff from $currentState powerSleep=$powerSleep forceOff=$forceOff")
 
-        if (forceOff) {
-            skipSleep = true
-            dismissAllContent()
-            currentState = State.OFF
-            applyKeepAwake(currentState, oldState)
-            notifyState(currentState)
-            skipSleep = false
-            return
-        }
+        // While processing a system-initiated off we must not emit a nested
+        // sleep (it would set OWNED and then be mis-consumed). A try/finally
+        // guarantees the guard is always released even on an unexpected throw.
+        sleepIntent = SleepIntent.PROCESSING
+        try {
+            if (forceOff) {
+                dismissAllContent()
+                currentState = State.OFF
+                finalizeStateChange(oldState)
+                return
+            }
 
-        // Timeout with user still present — wake and stay / enter gesture.
-        skipSleep = true; screenOn()
-        when (currentState) {
-            State.GESTURE_MODE -> {}
-            State.OVERLAY_ON_GESTURE -> {}
-            State.OVERLAY_ONLY -> {
-                showGestureLayer()
-                currentState = State.OVERLAY_ON_GESTURE
+            // Timeout with user still present — wake and stay / enter gesture.
+            screenOn()
+            when (currentState) {
+                State.GESTURE_MODE -> {}
+                State.OVERLAY_ON_GESTURE -> {}
+                State.OVERLAY_ONLY -> {
+                    showGestureLayer()
+                    currentState = State.OVERLAY_ON_GESTURE
+                }
+                State.SERVICE_ONLY -> {
+                    dismissService(); showGestureLayer()
+                    currentState = State.GESTURE_MODE
+                }
+                State.OVERLAY_ON_SERVICE -> {
+                    dismissOverlay(); dismissService(); showGestureLayer()
+                    currentState = State.GESTURE_MODE
+                }
+                State.BUSINESS_SERVICE -> {
+                    exitOccupied(restore = false)
+                }
+                State.OFF -> {}
             }
-            State.SERVICE_ONLY -> {
-                dismissService(); showGestureLayer()
-                currentState = State.GESTURE_MODE
-            }
-            State.OVERLAY_ON_SERVICE -> {
-                dismissOverlay(); dismissService(); showGestureLayer()
-                currentState = State.GESTURE_MODE
-            }
-            State.OFF -> {}
+            finalizeStateChange(oldState)
+        } finally {
+            sleepIntent = SleepIntent.NONE
         }
-        if (currentState != oldState) {
-            applyKeepAwake(currentState, oldState)
-            notifyState(currentState)
-        }
-        skipSleep = false
     }
 
     // ── Power-sleep flag ───────────────────────────────────────────
@@ -398,8 +507,54 @@ class RearDisplayStateMachine(
             State.SERVICE_ONLY, State.OVERLAY_ON_SERVICE -> {
                 dismissOverlay(); dismissService()
             }
+            State.BUSINESS_SERVICE -> clearOccupyResources()
             State.OFF -> {}
         }
+    }
+
+    /**
+     * Exits BUSINESS_SERVICE. restore=true (business end) restores the prior
+     * context when the user is present; restore=false (user/system off-intent)
+     * and absent users fall to the nearest black state.
+     */
+    private fun exitOccupied(restore: Boolean) {
+        val stack = priorStack
+        clearOccupyResources()
+        if (restore && stack != null && isUserPresent) {
+            when (stack.state) {
+                State.OFF -> { screenOff(); currentState = State.OFF }
+                State.GESTURE_MODE, State.OVERLAY_ON_GESTURE, State.OVERLAY_ONLY -> {
+                    // The gesture layer is only meaningful when the gesture service is on.
+                    if (gestureEnabled) {
+                        showGestureLayer()
+                        currentState = State.GESTURE_MODE
+                    } else {
+                        screenOff()
+                        currentState = State.OFF
+                    }
+                }
+                State.SERVICE_ONLY, State.OVERLAY_ON_SERVICE -> {
+                    stack.page?.let { showService(it) }
+                    currentState = State.SERVICE_ONLY
+                }
+                else -> { screenOff(); currentState = State.OFF }
+            }
+        } else {
+            if (effectiveUserPresent) {
+                showGestureLayer()
+                currentState = State.GESTURE_MODE
+            } else {
+                screenOff()
+                currentState = State.OFF
+            }
+        }
+    }
+
+    /** Removes the occupy page and clears the occupy modal state. */
+    private fun clearOccupyResources() {
+        dismissService()
+        priorStack = null
+        onOccupyChanged?.invoke(false, null)
     }
 
     private fun readPowerSleepFlag(): Boolean {
@@ -444,13 +599,38 @@ class RearDisplayStateMachine(
         } catch (_: Throwable) {}
     }
 
+    /**
+     * Single state-change bookkeeping entry: keep-awake demand, timer sweep and
+     * hook notification. Every path that mutates [currentState] must go through
+     * here so no transition ever leaves stale timers or missing notifications.
+     */
+    private fun finalizeStateChange(old: State) {
+        if (currentState == old) return
+        applyKeepAwake(currentState, old)
+        sweepTimers()
+        notifyState(currentState)
+    }
+
+    /** Drops timers that no longer apply to the current state. */
+    private fun sweepTimers() {
+        val hasOverlay = currentState == State.OVERLAY_ONLY
+                || currentState == State.OVERLAY_ON_SERVICE
+                || currentState == State.OVERLAY_ON_GESTURE
+        if (!hasOverlay) cancelOverlayTimeout()
+        val hasService = currentState == State.SERVICE_ONLY
+                || currentState == State.OVERLAY_ON_SERVICE
+                || currentState == State.BUSINESS_SERVICE
+        if (!hasService) cancelServiceTimeout()
+    }
+
     // ── Actions ────────────────────────────────────────────────────
 
     private fun screenOn() {
         // A new wake intent cancels any pending (not yet committed) sleep —
-        // otherwise a quick on→off→on sequence could leave pendingScreenOff
-        // stuck and swallow the next system-initiated screen-off.
-        pendingScreenOff = false
+        // otherwise a quick on→off→on sequence could leave the OWNED intent
+        // stuck and swallow the next system-initiated screen-off. During
+        // [handleDisplayOff] processing the intent is left untouched.
+        if (sleepIntent != SleepIntent.PROCESSING) sleepIntent = SleepIntent.NONE
         ctx.sendBroadcast(
             Intent("top.mlyr.rearsurface.WAKE")
                 .addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
@@ -458,8 +638,8 @@ class RearDisplayStateMachine(
     }
 
     private fun screenOff() {
-        if (skipSleep) return
-        pendingScreenOff = true
+        if (sleepIntent == SleepIntent.PROCESSING) return
+        sleepIntent = SleepIntent.OWNED
         ctx.sendBroadcast(
             Intent("top.mlyr.rearsurface.SLEEP")
                 .addFlags(Intent.FLAG_RECEIVER_FOREGROUND)

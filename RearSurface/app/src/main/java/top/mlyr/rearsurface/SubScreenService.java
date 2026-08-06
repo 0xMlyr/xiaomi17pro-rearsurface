@@ -10,12 +10,16 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.hardware.display.DisplayManager;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.Message;
+import android.os.Messenger;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.Display;
@@ -27,6 +31,7 @@ import top.mlyr.rearsurface.presentation.RearDisplayStateMachine;
 import top.mlyr.rearsurface.presentation.ServicePage;
 import top.mlyr.rearsurface.service.overlaypage.Charging;
 import top.mlyr.rearsurface.service.servicepage.LaunchPage;
+import top.mlyr.rearsurface.service.servicepage.QRCodePage;
 
 public class SubScreenService extends Service {
 
@@ -38,6 +43,9 @@ public class SubScreenService extends Service {
     private static final String KEY_KEEP_AWAKE = "keep_awake";
     private static final String ACTION_KEEPER_LINKED = "top.mlyr.rearsurface.KEEPER_LINKED";
     private static final String ACTION_REQUEST_KEEPER = "top.mlyr.rearsurface.REQUEST_KEEPER";
+    private static final String ACTION_QR_START = "top.mlyr.rearsurface.QR_START";
+    private static final String ACTION_QR_FRAME = "top.mlyr.rearsurface.QR_FRAME";
+    private static final String ACTION_QR_STOP = "top.mlyr.rearsurface.QR_STOP";
     private static HostPresentation presentation;
     private static SubScreenService instance;
 
@@ -56,7 +64,27 @@ public class SubScreenService extends Service {
     private boolean keeperLinked;
     private int keeperResendAttempt;
 
-    /** Relays UserDoubleClick events intercepted from system_server. */
+    /** QR mirror (BUSINESS_SERVICE occupy page) + brightness management. */
+    private final QRCodePage qrCodePage = new QRCodePage();
+    private boolean qrBrightnessPrepped = false;
+    private boolean qrOriginalAutoBrightness = true;
+    private float qrOriginalBrightness = 0.5f;
+    private final Handler qrBrightnessHandler = new Handler(Looper.getMainLooper()) {
+        @Override
+        public void handleMessage(Message msg) {
+            if (msg.what == 1) {
+                float v = msg.getData().getFloat("brightness", 0.5f);
+                if (v >= 0f && v <= 1f) qrOriginalBrightness = v;
+            }
+        }
+    };
+    private final Messenger qrBrightnessMessenger = new Messenger(qrBrightnessHandler);
+
+    /**
+     * Relays UserDoubleClick events intercepted from system_server. Session
+     * semantics (QR re-occupy vs. normal toggle) are decided inside the state
+     * machine via its registered business-session page — no app-side flag.
+     */
     private final BroadcastReceiver userDoubleClickReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
@@ -108,7 +136,8 @@ public class SubScreenService extends Service {
     private final BroadcastReceiver userPresentReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            if (presentation != null) presentation.setUserPresent(true);
+            // Only a trigger: the state machine queries the live keyguard state
+            // itself at decision time.
             if (stateMachine != null) {
                 stateMachine.transition(RearDisplayStateMachine.Event.UserPresent.INSTANCE);
             }
@@ -120,9 +149,10 @@ public class SubScreenService extends Service {
         @Override
         public void onReceive(Context context, Intent intent) {
             new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                // Conservative trigger for the UserAway transition; the state
+                // machine verifies the live keyguard state at decision time.
                 if (keyguardManager != null && keyguardManager.isKeyguardLocked()
-                        && presentation != null && stateMachine != null) {
-                    presentation.setUserPresent(false);
+                        && stateMachine != null) {
                     stateMachine.transition(RearDisplayStateMachine.Event.UserAway.INSTANCE);
                 }
             }, 1000);
@@ -143,6 +173,32 @@ public class SubScreenService extends Service {
             } else if (ACTION_REQUEST_KEEPER.equals(action)) {
                 keeperResendAttempt = 0;   // give the reply the same bounded retries
                 sendKeeperBinder();
+            }
+        }
+    };
+
+    /**
+     * Drives the QR mirror page (BUSINESS_SERVICE occupy) from system_server
+     * frames: QR_START enters the occupy modal, QR_FRAME refreshes the image,
+     * QR_STOP ends it. Image updates bypass the state machine entirely.
+     */
+    private final BroadcastReceiver qrReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            String action = intent.getAction();
+            byte[] jpeg = intent.getByteArrayExtra("jpeg");
+            if (jpeg != null && jpeg.length > 0) {
+                Bitmap bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
+                qrCodePage.updateQrImage(bmp);
+            }
+            if (ACTION_QR_START.equals(action)) {
+                // Register the session before occupying so a later double-click
+                // can re-enter the QR modal while the session is still alive.
+                if (stateMachine != null) stateMachine.setBusinessSession(qrCodePage);
+                if (stateMachine != null) stateMachine.requestServiceOccupy(qrCodePage);
+            } else if (ACTION_QR_STOP.equals(action)) {
+                if (stateMachine != null) stateMachine.setBusinessSession(null);
+                if (stateMachine != null) stateMachine.requestServiceOff();
             }
         }
     };
@@ -203,6 +259,11 @@ public class SubScreenService extends Service {
         keeperAckFilter.addAction(ACTION_KEEPER_LINKED);
         keeperAckFilter.addAction(ACTION_REQUEST_KEEPER);
         registerReceiver(keeperAckReceiver, keeperAckFilter, RECEIVER_EXPORTED);
+        IntentFilter qrFilter = new IntentFilter();
+        qrFilter.addAction(ACTION_QR_START);
+        qrFilter.addAction(ACTION_QR_FRAME);
+        qrFilter.addAction(ACTION_QR_STOP);
+        registerReceiver(qrReceiver, qrFilter, RECEIVER_EXPORTED);
     }
 
     /**
@@ -361,6 +422,40 @@ public class SubScreenService extends Service {
     }
 
     /**
+     * QR occupy brightness prep: disable auto-brightness and push the rear
+     * display to maximum (scanning needs it). Captures the original manual
+     * brightness via an async GET_BRIGHTNESS for an exact restore.
+     */
+    private void prepareQrBrightness() {
+        if (qrBrightnessPrepped) return;
+        qrBrightnessPrepped = true;
+        qrOriginalAutoBrightness = readAutoBrightness();
+        qrOriginalBrightness = 0.5f;
+        try {
+            Intent i = new Intent("top.mlyr.rearsurface.GET_BRIGHTNESS");
+            i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+            i.putExtra("replyTo", qrBrightnessMessenger);
+            i.putExtra("requestId", 0);
+            sendBroadcast(i);
+        } catch (Throwable ignored) {}
+        Log.i(TAG, "QR_BRIGHTNESS: auto=" + qrOriginalAutoBrightness + " -> off, brightness -> 1.0");
+        sendAutoBrightness(false);
+        sendBrightness(1.0f);
+    }
+
+    /** QR occupy brightness restore to the pre-occupy values. */
+    private void restoreQrBrightness() {
+        if (!qrBrightnessPrepped) return;
+        qrBrightnessPrepped = false;
+        if (!qrOriginalAutoBrightness) {
+            sendBrightness(qrOriginalBrightness);
+        }
+        sendAutoBrightness(qrOriginalAutoBrightness);
+        Log.i(TAG, "QR_BRIGHTNESS: restored auto=" + qrOriginalAutoBrightness
+                + " manual=" + qrOriginalBrightness);
+    }
+
+    /**
      * Business request: wake the rear display and show a service page
      * (default: home/Desktop page). Routed into the state machine as an
      * internal ServiceRequest event; never talks to the hook directly.
@@ -397,14 +492,23 @@ public class SubScreenService extends Service {
         if (rear == null) return;
 
         presentation = new HostPresentation(this, rear);
-        // Set initial isUserPresent from current keyguard state.
-        if (keyguardManager != null) {
-            presentation.setUserPresent(!keyguardManager.isKeyguardLocked());
-        }
         presentation.setup();
+        // The state machine queries the live keyguard state at decision time.
         stateMachine = new RearDisplayStateMachine(this, presentation,
-                d -> new top.mlyr.rearsurface.service.servicepage.DesktopPage());
+                d -> new top.mlyr.rearsurface.service.servicepage.DesktopPage(),
+                () -> keyguardManager != null && !keyguardManager.isKeyguardLocked());
         presentation.setOnDisplayOffCallback(stateMachine::handleDisplayOff);
+        // QR occupy brightness: the state machine notifies entry/exit of the
+        // BUSINESS_SERVICE modal (any exit path — business end, double-tap,
+        // power, display-off) so the QR boost is always restored.
+        stateMachine.setOnOccupyChanged((active, page) -> {
+            if (active) {
+                prepareQrBrightness();
+            } else {
+                restoreQrBrightness();
+            }
+            return kotlin.Unit.INSTANCE;
+        });
         // If already unlocked at startup, fire UserPresent.
         if (keyguardManager != null && !keyguardManager.isKeyguardLocked()) {
             stateMachine.transition(RearDisplayStateMachine.Event.UserPresent.INSTANCE);
@@ -447,11 +551,14 @@ public class SubScreenService extends Service {
             launching = false;
             restoreLaunchBrightnessState();
         }
+        // Same for the QR occupy boost.
+        restoreQrBrightness();
         try { unregisterReceiver(batteryReceiver); } catch (Throwable ignored) {}
         try { unregisterReceiver(userDoubleClickReceiver); } catch (Throwable ignored) {}
         try { unregisterReceiver(userPresentReceiver); } catch (Throwable ignored) {}
         try { unregisterReceiver(screenOffReceiver); } catch (Throwable ignored) {}
         try { unregisterReceiver(keeperAckReceiver); } catch (Throwable ignored) {}
+        try { unregisterReceiver(qrReceiver); } catch (Throwable ignored) {}
         if (presentation != null) {
             presentation.dismiss();
             presentation = null;

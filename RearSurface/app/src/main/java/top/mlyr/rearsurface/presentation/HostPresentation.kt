@@ -36,8 +36,6 @@ class HostPresentation(private val ctx: Context, private val rearDisplay: Displa
     var isScreenOn = false
         private set
 
-    var isUserPresent = false
-
     var onDisplayOffCallback: Runnable? = null
 
     private lateinit var dm: DisplayManager
@@ -169,6 +167,10 @@ class HostPresentation(private val ctx: Context, private val rearDisplay: Displa
     }
 
     fun getRearDisplay(): Display = rearDisplay
+
+    /** Currently attached service page (null when none), for occupy-restore. */
+    fun getCurrentServicePage(): ServicePage? =
+        if (this::servicePageManager.isInitialized) servicePageManager.getCurrentPage() else null
 
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(id: Int) {}

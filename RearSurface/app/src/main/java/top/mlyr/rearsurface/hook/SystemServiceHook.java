@@ -71,13 +71,19 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
     // Runs in system_server (half-res full-screen secure capture) while the
     // device is UNLOCKED — no package whitelist (foreground-window focus flaps
     // on system/small-window focus, which killed the old gate). ZXing Detector
-    // finds QR finder patterns WITHOUT decoding content; only the bounding box
-    // is reported (1D dropped: the back screen can only fit one code, and
-    // handheld scanners prefer the 1D shown on the main screen anyway). Each
-    // scan pass logs once to XposedBridge; a detected QR logs its box in frame
-    // coords. Gate is re-synced on focus changes and every poller tick.
-    private static final long SCAN_INTERVAL_MS = 2000L;   // 0.5fps
+    // finds QR finder patterns WITHOUT decoding content. Idle runs at 0.5fps
+    // for presence; once a QR is found it switches to 1fps tracking, captures
+    // a full-res sourceCrop of the code region and pushes it to the app as
+    // QR_START/QR_FRAME JPEGs; N consecutive misses broadcast QR_STOP.
+    private static final long SCAN_INTERVAL_IDLE_MS = 2000L;   // 0.5fps detection
+    private static final long SCAN_INTERVAL_TRACK_MS = 1000L;  // 1fps mirror
+    private static final int QR_LOST_FRAMES = 3;               // consecutive misses to drop
+    private static final String ACTION_QR_START = "top.mlyr.rearsurface.QR_START";
+    private static final String ACTION_QR_FRAME = "top.mlyr.rearsurface.QR_FRAME";
+    private static final String ACTION_QR_STOP = "top.mlyr.rearsurface.QR_STOP";
     private static volatile boolean scanning;        // scanner currently active
+    private static volatile boolean tracking;        // a QR is being mirrored (1fps)
+    private static int qrMissCount;                  // consecutive no-QR passes while tracking
     private static long scanSeq;                     // scan pass counter (diagnostics)
     private static android.os.HandlerThread scanThread;
     private static android.os.Handler scanHandler;
@@ -676,15 +682,16 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
             } catch (Throwable ignored) {}
             if (scanning) {
                 try {
-                    scanHandler.postDelayed(this, SCAN_INTERVAL_MS);
+                    scanHandler.postDelayed(this,
+                            tracking ? SCAN_INTERVAL_TRACK_MS : SCAN_INTERVAL_IDLE_MS);
                 } catch (Throwable ignored) {}
             }
         }
     };
 
-    /** One scan pass: half-res full-screen capture + code presence/position. */
+    /** One scan pass: half-res full-screen detect + full-res QR crop mirror. */
     private static void scanOnce() {
-        XposedBridge.log("[Scan] pass " + (++scanSeq));
+        XposedBridge.log("[Scan] pass " + (++scanSeq) + (tracking ? " (track)" : ""));
         android.graphics.Rect bounds = resolveDisplayBounds();
         if (bounds == null) return;
         int tw = Math.max(1, bounds.width() / 2);
@@ -692,24 +699,100 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
         android.graphics.Bitmap bmp = captureScaledBitmap(tw, th);
         if (bmp == null) return;
         try {
-            String pos = detectCode(bmp);
-            if (pos != null) {
-                Log.i(TAG, "SCAN: CODE " + pos + " frame=" + tw + "x" + th);
-                XposedBridge.log("[Scan] CODE " + pos + " frame=" + tw + "x" + th);
+            int[] qr = parseQrRect(detectCode(bmp));
+            if (qr != null) {
+                qrMissCount = 0;
+                boolean first = !tracking;
+                if (first) {
+                    tracking = true;
+                    Log.i(TAG, "SCAN: QR LOCK rect=" + qr[0] + "," + qr[1] + "," + qr[2] + "," + qr[3]);
+                    XposedBridge.log("[Scan] QR LOCK " + qr[0] + "," + qr[1] + "," + qr[2] + "," + qr[3]);
+                }
+                sendQrCrop(qr, bounds, first);
+            } else {
+                qrMissCount++;
+                if (tracking && qrMissCount >= QR_LOST_FRAMES) {
+                    tracking = false;
+                    qrMissCount = 0;
+                    Log.i(TAG, "SCAN: QR LOST");
+                    XposedBridge.log("[Scan] QR LOST");
+                    sendQrBroadcast(ACTION_QR_STOP);
+                }
             }
         } finally {
             bmp.recycle();
         }
     }
 
+    /** Parses "QR:x,y,w,h" (half-res frame coords) → int[4], or null. */
+    private static int[] parseQrRect(String pos) {
+        if (pos == null || !pos.startsWith("QR:")) return null;
+        String[] parts = pos.substring(3).split(",");
+        if (parts.length != 4) return null;
+        int[] r = new int[4];
+        try {
+            for (int i = 0; i < 4; i++) r[i] = Integer.parseInt(parts[i].trim());
+            return r;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     /**
-     * Half-res full-screen secure capture via
-     * ScreenCapture.captureDisplay(DisplayCaptureArgs) with
-     * setCaptureSecureLayers(true) + setAllowProtected(true). Scaling to the
-     * target size happens inside the capture, so the readback is cheap.
+     * Full-res sourceCrop of the QR region (half-res rect ×2 + quiet-zone
+     * padding, clamped to the display), JPEG-encoded and broadcast to the app
+     * as QR_START (first frame) or QR_FRAME (tracking refresh).
+     */
+    private static void sendQrCrop(int[] qr, android.graphics.Rect bounds, boolean start) {
+        try {
+            int x = qr[0] * 2, y = qr[1] * 2, w = qr[2] * 2, h = qr[3] * 2;
+            int pad = Math.max(8, (int) (Math.max(w, h) * 0.08f));
+            int cx = Math.max(0, x - pad);
+            int cy = Math.max(0, y - pad);
+            int cx2 = Math.min(bounds.width(), x + w + pad);
+            int cy2 = Math.min(bounds.height(), y + h + pad);
+            int cw = cx2 - cx, ch = cy2 - cy;
+            if (cw <= 0 || ch <= 0) return;
+            android.graphics.Bitmap crop = captureSourceCrop(cx, cy, cw, ch);
+            if (crop == null) return;
+            try {
+                java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                crop.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, bos);
+                byte[] jpeg = bos.toByteArray();
+                if (jpeg.length > 900 * 1024) return;
+                android.content.Context sc = serviceCtx != null ? serviceCtx : HookUtil.getSystemContext();
+                if (sc == null) return;
+                android.content.Intent i = new android.content.Intent(
+                        start ? ACTION_QR_START : ACTION_QR_FRAME);
+                i.addFlags(android.content.Intent.FLAG_RECEIVER_FOREGROUND);
+                i.putExtra("jpeg", jpeg);
+                sc.sendBroadcast(i);
+            } finally {
+                crop.recycle();
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "SCAN: crop/send failed: " + t.getClass().getSimpleName() + ": " + t.getMessage());
+        }
+    }
+
+    private static void sendQrBroadcast(String action) {
+        try {
+            android.content.Context sc = serviceCtx != null ? serviceCtx : HookUtil.getSystemContext();
+            if (sc == null) return;
+            android.content.Intent i = new android.content.Intent(action);
+            i.addFlags(android.content.Intent.FLAG_RECEIVER_FOREGROUND);
+            sc.sendBroadcast(i);
+        } catch (Throwable ignored) {}
+    }
+
+    /**
+     * Shared secure capture via ScreenCapture.captureDisplay(DisplayCaptureArgs)
+     * with setCaptureSecureLayers(true) + setAllowProtected(true). sourceCrop
+     * null = full display scaled to (tw,th); non-null = that source region
+     * rendered at (tw,th).
      */
     @SuppressLint("NewApi")
-    private static android.graphics.Bitmap captureScaledBitmap(int tw, int th) {
+    private static android.graphics.Bitmap captureInternal(android.graphics.Rect sourceCrop, int tw, int th) {
         Object token = resolveDisplayToken();
         if (token == null) return null;
         try {
@@ -717,6 +800,9 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
             Class<?> builderCls = XposedHelpers.findClass(
                     "android.window.ScreenCapture$DisplayCaptureArgs$Builder", sysCl);
             Object builder = builderCls.getConstructor(android.os.IBinder.class).newInstance(token);
+            if (sourceCrop != null) {
+                XposedHelpers.callMethod(builder, "setSourceCrop", sourceCrop);
+            }
             XposedHelpers.callMethod(builder, "setSize", tw, th);
             XposedHelpers.callMethod(builder, "setCaptureSecureLayers", true);
             XposedHelpers.callMethod(builder, "setAllowProtected", true);
@@ -739,6 +825,16 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
             Log.w(TAG, "SCAN: capture failed: " + t.getClass().getSimpleName() + ": " + t.getMessage());
             return null;
         }
+    }
+
+    /** Half-res full-screen capture (detection). */
+    private static android.graphics.Bitmap captureScaledBitmap(int tw, int th) {
+        return captureInternal(null, tw, th);
+    }
+
+    /** Full-res capture of a screen sub-rectangle (QR mirror). */
+    private static android.graphics.Bitmap captureSourceCrop(int x, int y, int w, int h) {
+        return captureInternal(new android.graphics.Rect(x, y, x + w, y + h), w, h);
     }
 
     /**

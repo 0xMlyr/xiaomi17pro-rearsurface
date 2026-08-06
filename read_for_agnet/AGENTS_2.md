@@ -4,7 +4,7 @@
 $env:JAVA_HOME = "C:\Users\Ramitd\jdk-21"
 .\gradlew.bat installDebug --no-configuration-cache
 
-adb目标设备为 ffe270c8 the Xiaomi 17 Pro
+adb目标设备为 ffe270c8 the Xiaomi 17 Pro，每次构建完成后安装即可，若设备离线则告知
 
 若没有对应详细许可，严禁对github云端代码执行推送、修改、删除或写入等操作，github云端代码仅可只读
 
