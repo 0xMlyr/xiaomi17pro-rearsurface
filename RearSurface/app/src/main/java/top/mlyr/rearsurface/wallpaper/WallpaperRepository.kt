@@ -1,6 +1,7 @@
 package top.mlyr.rearsurface.wallpaper
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,6 +23,9 @@ object WallpaperRepository {
     private const val TAG = "WallpaperRepo"
     private const val PREFS = "rearsurface"
     private const val KEY_ACTIVE = "active_wallpaper_id"
+    private const val KEY_BUILTIN_PIXELCLOCK_PARAMS = "builtin_pixelclock_params"
+    private const val DEFAULT_PIXELCLOCK_PARAMS =
+        "{\"hourColor\":\"#FFFFFFFF\",\"minuteColor\":\"#FFFA5A00\",\"dotSizeDp\":3.0}"
     const val DEFAULT_PACK_ID = "builtin.pixelclock"
 
     private var context: Context? = null
@@ -79,6 +83,11 @@ object WallpaperRepository {
 
     private fun builtInPacks(): List<WallpaperPack> {
         val ctx = context ?: return emptyList()
+        // The pixel clock is the APK's default desktop: built-in, never
+        // deletable, but its params are user-editable (persisted in prefs since
+        // a built-in pack has no manifest on disk).
+        val params = prefs().getString(KEY_BUILTIN_PIXELCLOCK_PARAMS, null)
+            ?: DEFAULT_PIXELCLOCK_PARAMS
         return listOf(
             WallpaperPack(
                 id = DEFAULT_PACK_ID,
@@ -86,7 +95,7 @@ object WallpaperRepository {
                 version = 1,
                 type = WallpaperType.FUNCTIONAL,
                 renderer = "pixelclock",
-                paramsJson = "{\"minuteColor\":\"#FFFA5A00\",\"dotSizeDp\":3.0}"
+                paramsJson = params,
             )
         )
     }
@@ -201,6 +210,31 @@ object WallpaperRepository {
         val safe = WallpaperPack.sanitizeName(newName)
         val current = if (safe == id) id else rename(id, safe) ?: return null
         return if (updateTransform(current, fit, scale, rotationDeg, tx, ty, fillColor)) current else null
+    }
+
+    /**
+     * Persists edited functional params. Built-in code packs have no manifest,
+     * so their params are stored in prefs; disk packs are written to the
+     * manifest as usual.
+     */
+    fun updateParams(id: String, params: org.json.JSONObject): Boolean {
+        val pack = _packs.value.firstOrNull { it.id == id } ?: return false
+        val dir = pack.baseDir
+        if (dir == null) {
+            if (id != DEFAULT_PACK_ID) return false
+            prefs().edit().putString(KEY_BUILTIN_PIXELCLOCK_PARAMS, params.toString()).apply()
+            refresh()
+            return true
+        }
+        val ok = WallpaperImporter.updateManifestParams(dir, params)
+        if (ok) refresh()
+        return ok
+    }
+
+    /** Persists a rendered frame as the pack's preview.jpg (functional packs). */
+    fun savePreviewFrame(id: String, frame: Bitmap): Boolean {
+        val dir = _packs.value.firstOrNull { it.id == id }?.baseDir ?: return false
+        return WallpaperImporter.saveFunctionalPreview(dir, frame)
     }
 
     /** Exports a pack directory as a zip to a SAF content [uri]. */

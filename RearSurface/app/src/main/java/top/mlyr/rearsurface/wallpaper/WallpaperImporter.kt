@@ -129,12 +129,29 @@ object WallpaperImporter {
                     .put("tx", tx.toDouble())
                     .put("ty", ty.toDouble())
             )
-            mf.writeText(json.toString(2), Charsets.UTF_8)
+            writeManifestFile(mf, json)
             // Keep the on-disk preview in sync with what the back screen renders.
             generatePreview(dir, fit, scale, rotationDeg, tx, ty, fillColor)
             true
         } catch (t: Throwable) {
             Log.w(TAG, "updateManifestTransform failed: " + t.message)
+            false
+        }
+    }
+
+    /**
+     * Writes a captured render frame (functional pack) as the pack's preview.jpg.
+     * The caller captures the frame (e.g. from the live config preview view); it
+     * must already be the back-screen size 904x572.
+     */
+    fun saveFunctionalPreview(dir: File, frame: Bitmap): Boolean {
+        return try {
+            FileOutputStream(File(dir, "preview.jpg")).use { out ->
+                frame.compress(Bitmap.CompressFormat.JPEG, 90, out)
+            }
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "saveFunctionalPreview failed: " + t.message)
             false
         }
     }
@@ -205,6 +222,23 @@ object WallpaperImporter {
         }
     }
 
+    /**
+     * Rewrites a functional pack's `params` object into its manifest (atomic).
+     * The renderer reads the params at render time, so no other processing.
+     */
+    fun updateManifestParams(dir: File, params: JSONObject): Boolean {
+        return try {
+            val mf = File(dir, "manifest.json")
+            val json = JSONObject(mf.readText())
+            json.put("params", params)
+            writeManifestFile(mf, json)
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "updateManifestParams failed: " + t.message)
+            false
+        }
+    }
+
     /** Rewrites a pack's identity (id + name) into its manifest, after a rename. */
     fun updateManifestIdentity(dir: File, id: String, name: String): Boolean {
         return try {
@@ -212,7 +246,7 @@ object WallpaperImporter {
             val json = JSONObject(mf.readText())
             json.put("id", id)
             json.put("name", name)
-            mf.writeText(json.toString(2), Charsets.UTF_8)
+            writeManifestFile(mf, json)
             true
         } catch (t: Throwable) {
             Log.w(TAG, "updateManifestIdentity failed: " + t.message)
@@ -343,7 +377,25 @@ object WallpaperImporter {
             .put("loop", true)
             .put("muted", true)
         val f = File(dir, "manifest.json")
-        f.writeText(json.toString(2), Charsets.UTF_8)
+        writeManifestFile(f, json)
+    }
+
+    /**
+     * Atomically writes a manifest: writes to a `.tmp` sibling first, then
+     * renames over the target (same directory → same filesystem, rename is
+     * atomic). A crash mid-write can never leave a truncated manifest that
+     * marks the pack `broken`; the rename also preserves the file owner/mode.
+     */
+    private fun writeManifestFile(mf: File, json: JSONObject) {
+        val tmp = File(mf.parentFile, mf.name + ".tmp")
+        tmp.writeText(json.toString(2), Charsets.UTF_8)
+        if (!tmp.renameTo(mf)) {
+            mf.delete()
+            if (!tmp.renameTo(mf)) {
+                tmp.delete()
+                throw java.io.IOException("manifest atomic write failed")
+            }
+        }
     }
 
     // ── Image processing ───────────────────────────────────────────

@@ -2,7 +2,6 @@ package top.mlyr.rearsurface.ui.screen
 
 import android.graphics.Bitmap
 import android.widget.Toast
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -40,9 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -89,25 +86,6 @@ private const val MIN_SCALE = 0.2f
 private const val MAX_SCALE = 6f
 private const val PI_F = 3.1415927f
 private const val TWO_PI_F = 6.2831853f
-private const val BACK_ASPECT = 904f / 572f
-private const val BACK_WIDTH_PX = 904f
-
-/**
- * Rear-display camera module geometry in back-screen pixels (origin top-left,
- * 904x572): the two lens circles, each with radius 121.
- */
-private val CAMERA_CIRCLE_CENTERS = listOf(
-    Offset(152f, 151f),
-    Offset(152f, 421f),
-)
-private const val CAMERA_CIRCLE_RADIUS = 121f
-
-/**
- * Corner radius of the rear display's physical rounded corners: 97px at the
- * back screen's 450dpi density = 97 * 160 / 450 ≈ 34.5dp. Shared by every
- * back-screen-aspect frame (editor, home preview) so they match the real panel.
- */
-internal val BackScreenCornerRadius: Dp = 34.5.dp
 
 /**
  * Image editor: shows the back-screen frame reference box (904:572) and lets
@@ -216,7 +194,7 @@ fun WallpaperEditorScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp, vertical = 12.dp)
-                .aspectRatio(BACK_ASPECT)
+                .aspectRatio(BackScreenAspect)
                 .clip(RoundedCornerShape(BackScreenCornerRadius))
                 .background(Color(fillColor))
                 .border(
@@ -319,28 +297,8 @@ fun WallpaperEditorScreen(
             )
 
             // Camera-occlusion overlay: the back screen's camera module
-            // physically covers part of the panel, so the preview shows it. The
-            // frame on screen is a uniform scale of the 904x572 back screen, so
-            // back-pixel geometry maps linearly (scale = frameW / 904).
-            Canvas(modifier = Modifier.matchParentSize()) {
-                val scale = size.width / BACK_WIDTH_PX
-                val strokeWidth = 1.5.dp.toPx()
-                CAMERA_CIRCLE_CENTERS.forEach { c ->
-                    val center = Offset(c.x * scale, c.y * scale)
-                    val radius = CAMERA_CIRCLE_RADIUS * scale
-                    drawCircle(
-                        color = Color.White.copy(alpha = 0.3f),
-                        radius = radius,
-                        center = center,
-                    )
-                    drawCircle(
-                        color = Color.White.copy(alpha = 0.6f),
-                        radius = radius,
-                        center = center,
-                        style = Stroke(width = strokeWidth),
-                    )
-                }
-            }
+            // physically covers part of the panel, so the preview shows it.
+            CameraOcclusionOverlay(modifier = Modifier.matchParentSize())
         }
 
         Text(

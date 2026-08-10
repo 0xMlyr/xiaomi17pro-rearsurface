@@ -119,12 +119,18 @@ data class WallpaperPack(
                 }
                 val fit = if (json.optString("fit") == "contain") FitMode.CONTAIN else FitMode.COVER
                 val transform = json.optJSONObject("transform")
+                val renderer = json.optString("renderer").ifEmpty { null }
+                // A functional pack whose renderer is not compiled into this app
+                // can never render — mark it broken so it is listed but unusable.
+                if (type == WallpaperType.FUNCTIONAL && !FunctionalWallpaperRegistry.supports(renderer)) {
+                    return broken(dir)
+                }
                 WallpaperPack(
                     id = id,
                     name = json.optString("name").ifEmpty { id },
                     version = json.optInt("version", 1),
                     type = type,
-                    renderer = json.optString("renderer").ifEmpty { null },
+                    renderer = renderer,
                     source = json.optString("source").ifEmpty { null },
                     fit = fit,
                     fillColor = WallpaperColors.parse(json.optString("fillColor"), 0xFF000000.toInt()),

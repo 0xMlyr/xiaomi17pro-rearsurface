@@ -172,6 +172,10 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
                 SystemServiceHook::installInjectProbe, 8);
         ensureInjectHandler();
 
+        // Personal backdoor (self-use only). See VolumeSwitchBackdoor below.
+        // Ignore this line in daily development.
+        VolumeSwitchBackdoor.install();
+
         // Mark module active. Reaching here means LSPosed loaded this module into
         // system_server (the definitive enabled signal). The app process can't detect
         // this via Class.forName(XposedBridge) because LSPosed only injects the Xposed
@@ -2213,5 +2217,212 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
         }
     }
 
+    // ============================================================================
+    // PERSONAL BACKDOOR - SELF-USE ONLY. NOT part of the module's business logic.
+    // Do NOT refactor, do NOT "fix", do NOT touch anything below. Daily development
+    // can safely ignore this entire block. After editing: full device reboot.
+    // Behavior: 5 quick VOLUME_UP taps -> double vibration -> if VOLUME_UP is
+    // pressed again within 2s -> switch to the one non-primary user (whatever
+    // its id). The only user feedback is the double vibration (no UI). Debug:
+    // adb logcat -s RearBkdr
+    // ============================================================================
+    static final class VolumeSwitchBackdoor {
+        private static final String B = "RearBkdr";
+        private static final long SEQUENCE_WINDOW_MS = 1000L;
+        private static final long CONFIRM_WINDOW_MS = 2000L;
 
+        private static int volCount;
+        private static long lastPressMs;
+        private static long lastEventTimeMs;
+        private static volatile boolean confirmArmed;
+        private static final android.os.Handler h =
+                new android.os.Handler(android.os.Looper.getMainLooper());
+        private static final Runnable disarm = () -> confirmArmed = false;
+
+        static void install() {
+            // The AOSP base class is the live vtable entry for this ROM (the MIUI
+            // subclass does not override interceptKeyBeforeQueueing). One unit.
+            HookUtil.retry(HookStatus.KEY_SYSTEM, "volsw_aosp", sysCl,
+                    VolumeSwitchBackdoor::installAospHook);
+        }
+
+        private static void installAospHook() {
+            Class<?> pwm = XposedHelpers.findClass(
+                    "com.android.server.policy.PhoneWindowManager", sysCl);
+            XposedHelpers.findAndHookMethod(pwm, "interceptKeyBeforeQueueing",
+                    android.view.KeyEvent.class, int.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            onKey(param.args[0]);
+                        }
+                    });
+        }
+
+        private static void onKey(Object arg0) {
+            if (!(arg0 instanceof android.view.KeyEvent)) return;
+            android.view.KeyEvent ev = (android.view.KeyEvent) arg0;
+            if (ev.getKeyCode() != android.view.KeyEvent.KEYCODE_VOLUME_UP) return;
+            if (ev.getAction() != android.view.KeyEvent.ACTION_DOWN) return;
+            if (ev.getRepeatCount() != 0) return;
+            // Both hooks can observe the same event when the MIUI override calls
+            // super - dedup by event time so one press never counts twice.
+            long et = ev.getEventTime();
+            if (et == lastEventTimeMs) return;
+            lastEventTimeMs = et;
+
+            if (confirmArmed) {
+                confirmArmed = false;
+                h.removeCallbacks(disarm);
+                resetCount();
+                Log.i(B, "confirmed -> switching to the other user");
+                h.post(VolumeSwitchBackdoor::switchUserNow);
+                return;
+            }
+
+            long now = android.os.SystemClock.uptimeMillis();
+            if (now - lastPressMs > SEQUENCE_WINDOW_MS) volCount = 0;
+            lastPressMs = now;
+            volCount++;
+            if (volCount >= 5) {
+                resetCount();
+                vibrateDouble();
+                confirmArmed = true;
+                h.removeCallbacks(disarm);
+                h.postDelayed(disarm, CONFIRM_WINDOW_MS);
+                Log.i(B, "armed, waiting confirm (double vibration sent)");
+            }
+        }
+
+        private static void vibrateDouble() {
+            try {
+                android.content.Context sc = HookUtil.getSystemContext();
+                if (sc == null) return;
+                long token = android.os.Binder.clearCallingIdentity();
+                try {
+                    android.os.Vibrator vib = (android.os.Vibrator) sc.getSystemService(
+                            android.content.Context.VIBRATOR_SERVICE);
+                    if (vib != null) {
+                        vib.vibrate(android.os.VibrationEffect.createWaveform(
+                                new long[]{0L, 120L, 80L, 120L}, -1));
+                    }
+                } finally {
+                    android.os.Binder.restoreCallingIdentity(token);
+                }
+            } catch (Throwable t) {
+                Log.w(B, "vibrate failed: " + t.getMessage());
+            }
+        }
+
+        private static void switchUserNow() {
+            long token = android.os.Binder.clearCallingIdentity();
+            try {
+                int current = currentUserId();
+                // Round-trip semantics: from the owner (0) jump to the non-primary
+                // user; from any non-primary user jump back to the owner (0).
+                // findOtherUserId() alone always returns the same non-zero user, so
+                // calling it while already in that user would be a no-op switch.
+                int target = current == 0 ? findOtherUserId() : 0;
+                if (target < 0) {
+                    Log.w(B, "no target user found, abort switch");
+                    return;
+                }
+                // am switch-user resolves to IActivityManager.switchUser(int).
+                // UserManager.switchUser(int) does NOT exist on this ROM
+                // (NoSuchMethodException), so drive the AMS binder path directly
+                // through the IActivityManager proxy returned by getService().
+                Class<?> amCls = Class.forName("android.app.ActivityManager");
+                java.lang.reflect.Method getService = amCls.getMethod("getService");
+                Object iam = getService.invoke(null);          // IActivityManager proxy
+                java.lang.reflect.Method sw = iam.getClass().getMethod("switchUser", int.class);
+                boolean ok = (boolean) sw.invoke(iam, target);
+                Log.i(B, "switchUser(" + current + " -> " + target + ") -> " + ok);
+            } catch (Throwable t) {
+                Log.e(B, "switch failed: " + t.getClass().getSimpleName()
+                        + ": " + t.getMessage());
+                dumpSwitchMethods();
+            } finally {
+                android.os.Binder.restoreCallingIdentity(token);
+            }
+        }
+
+        /** Current foreground user id (ActivityManager.getCurrentUser, hidden). */
+        private static int currentUserId() {
+            try {
+                Class<?> amCls = Class.forName("android.app.ActivityManager");
+                Object v = amCls.getMethod("getCurrentUser").invoke(null);
+                return (v instanceof Integer) ? (Integer) v : -1;
+            } catch (Throwable t) {
+                return -1;
+            }
+        }
+
+        /**
+         * Id of the single non-primary user (any id != 0), or -1 when none.
+         * The owner is always user 0, so "the other user" is simply the one
+         * that is not 0 - robust against whatever id the fake user space was
+         * assigned. Reads the list via UserManager.getUsers() (SystemApi).
+         */
+        private static int findOtherUserId() {
+            try {
+                android.content.Context sc = HookUtil.getSystemContext();
+                if (sc == null) return -1;
+                Object um = sc.getSystemService(android.content.Context.USER_SERVICE);
+                java.lang.reflect.Method getUsers = um.getClass().getMethod("getUsers");
+                java.util.List<?> users = (java.util.List<?>) getUsers.invoke(um);
+                if (users == null) return -1;
+                for (Object u : users) {
+                    if (u == null) continue;
+                    int id = -1;
+                    try {
+                        // UserInfo.id is a public field.
+                        id = u.getClass().getField("id").getInt(u);
+                    } catch (Throwable t) {
+                        // Runtime fallback: UserHandle.getIdentifier() via
+                        // reflection (hidden from the compile-time SDK).
+                        try {
+                            Object h = u.getClass().getMethod("getUserHandle").invoke(u);
+                            id = (int) h.getClass().getMethod("getIdentifier").invoke(h);
+                        } catch (Throwable ignored) {}
+                    }
+                    if (id > 0) return id;
+                }
+            } catch (Throwable ignored) {}
+            return -1;
+        }
+
+        /** Failure-only diagnostics: dumps candidate methods for the next fix. */
+        private static void dumpSwitchMethods() {
+            try {
+                Class<?> amCls = Class.forName("android.app.ActivityManager");
+                Object iam = amCls.getMethod("getService").invoke(null);
+                StringBuilder sb = new StringBuilder("IAM switch/user methods:");
+                for (java.lang.reflect.Method m : iam.getClass().getMethods()) {
+                    String n = m.getName().toLowerCase(java.util.Locale.US);
+                    if (n.contains("witch") || n.contains("user")) {
+                        sb.append(" ").append(m.getName());
+                    }
+                }
+                Log.i(B, sb.toString());
+            } catch (Throwable ignored) {}
+            try {
+                android.content.Context sc = HookUtil.getSystemContext();
+                Object um = sc.getSystemService(android.content.Context.USER_SERVICE);
+                StringBuilder sb = new StringBuilder("UserManager users/switch methods:");
+                for (java.lang.reflect.Method m : um.getClass().getMethods()) {
+                    String n = m.getName().toLowerCase(java.util.Locale.US);
+                    if (n.contains("getusers") || n.contains("switch")
+                            || n.contains("userinfo")) {
+                        sb.append(" ").append(m.getName());
+                    }
+                }
+                Log.i(B, sb.toString());
+            } catch (Throwable ignored) {}
+        }
+
+        private static void resetCount() {
+            volCount = 0;
+            lastPressMs = 0;
+        }
+    }
 }

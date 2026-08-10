@@ -4,6 +4,32 @@ import android.content.Context
 import android.view.Display
 import android.view.View
 
+/** Value kind of a functional renderer parameter. */
+enum class ParamType {
+    STRING,
+    NUMBER,
+    BOOLEAN,
+    COLOR,
+}
+
+/**
+ * Declarative description of one configurable parameter of a functional
+ * renderer. The generic config form builds controls from these, and the pack's
+ * `params` JSON is the instantiated values. Renderers expose their schemas via
+ * [FunctionalWallpaperRegistry.schema].
+ */
+data class ParamSchema(
+    val key: String,
+    /** String resource id of the human-readable label (Chinese via strings.xml). */
+    val labelRes: Int,
+    val type: ParamType,
+    /** Fallback value used when the pack's params omit this key. */
+    val default: Any,
+    /** Range for NUMBER params. */
+    val min: Float = 0f,
+    val max: Float = 100f,
+)
+
 /**
  * Renders a wallpaper pack's content into a View hosted by the HostPresentation
  * service layer. The renderer owns its lifecycle: [onDetach] must release any

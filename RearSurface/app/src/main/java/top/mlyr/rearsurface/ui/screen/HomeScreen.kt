@@ -87,6 +87,7 @@ fun HomeScreen(bottomInnerPadding: Dp = 0.dp) {
     var busy by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<WallpaperPack?>(null) }
     var editingPack by remember { mutableStateOf<WallpaperPack?>(null) }
+    var editingConfigPack by remember { mutableStateOf<WallpaperPack?>(null) }
     var pendingExport by remember { mutableStateOf<WallpaperPack?>(null) }
 
     val mediaPicker = rememberLauncherForActivityResult(
@@ -143,6 +144,15 @@ fun HomeScreen(bottomInnerPadding: Dp = 0.dp) {
         return
     }
 
+    if (editingConfigPack != null) {
+        FunctionalConfigScreen(
+            pack = editingConfigPack!!,
+            bottomInnerPadding = bottomInnerPadding,
+            onDone = { editingConfigPack = null },
+        )
+        return
+    }
+
     Scaffold(
         topBar = { TopAppBar(title = stringResource(R.string.app_name)) },
         contentWindowInsets = WindowInsets.systemBars,
@@ -180,7 +190,13 @@ fun HomeScreen(bottomInnerPadding: Dp = 0.dp) {
                                 WallpaperRepository.setActive(pack.id)
                                 if (!wasActive) SubScreenService.requestHomePage()
                             },
-                            onEdit = { editingPack = pack },
+                            onEdit = {
+                                when (pack.type) {
+                                    WallpaperType.IMAGE -> editingPack = pack
+                                    WallpaperType.FUNCTIONAL -> editingConfigPack = pack
+                                    else -> {}
+                                }
+                            },
                             onExport = { onExport(pack) },
                             onDelete = { pendingDelete = pack },
                             modifier = Modifier
@@ -257,15 +273,20 @@ private fun WallpaperPreviewCard(
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
+                // No preview image (e.g. functional packs without a shipped
+                // preview.jpg): show the pack name so the card stays readable.
                 Box(
                     modifier = Modifier.fillMaxSize().background(Color(0xFF141414)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = pack.name.take(1).ifEmpty { "?" },
-                        color = Color.White.copy(alpha = 0.5f),
-                        fontSize = 56.sp,
+                        text = pack.name.ifEmpty { "?" },
+                        color = Color.White.copy(alpha = 0.7f),
+                        fontSize = 26.sp,
                         fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        modifier = Modifier.padding(16.dp),
                     )
                 }
             }
@@ -300,20 +321,20 @@ private fun WallpaperPreviewCard(
                     )
                 }
             }
-            if (!pack.isBuiltin) {
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (pack.type == WallpaperType.IMAGE) {
-                        ActionButton(
-                            icon = Icons.Rounded.Edit,
-                            contentDesc = stringResource(R.string.wallpaper_edit),
-                            onClick = onEdit,
-                        )
-                    }
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (pack.type == WallpaperType.IMAGE || pack.type == WallpaperType.FUNCTIONAL) {
+                    ActionButton(
+                        icon = Icons.Rounded.Edit,
+                        contentDesc = stringResource(R.string.wallpaper_edit),
+                        onClick = onEdit,
+                    )
+                }
+                if (!pack.isBuiltin) {
                     ActionButton(
                         icon = Icons.Rounded.Share,
                         contentDesc = stringResource(R.string.wallpaper_export),

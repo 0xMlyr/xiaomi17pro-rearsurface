@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import top.mlyr.rearsurface.R
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -48,7 +49,17 @@ object FunctionalWallpaperRegistry {
         "pixelclock" to { pack -> PixelClockRenderer(pack) }
     )
 
+    private val schemas: Map<String, List<ParamSchema>> = mapOf(
+        "pixelclock" to PixelClockRenderer.schema
+    )
+
     fun create(pack: WallpaperPack): WallpaperRenderer? = renderers[pack.renderer]?.invoke(pack)
+
+    /** True when a renderer with this key is compiled into the app. */
+    fun supports(key: String?): Boolean = key != null && renderers.containsKey(key)
+
+    /** Declared parameter schemas for a renderer key; null when unknown. */
+    fun schema(key: String?): List<ParamSchema>? = key?.let { schemas[it] }
 }
 
 /**
@@ -57,8 +68,20 @@ object FunctionalWallpaperRegistry {
  */
 class PixelClockRenderer(private val pack: WallpaperPack) : WallpaperRenderer {
 
+    companion object {
+        /** Declared configurable params; drives the generic functional config form. */
+        val schema = listOf(
+            ParamSchema("hourColor", R.string.wallpaper_param_hour_color, ParamType.COLOR, "#FFFFFFFF"),
+            ParamSchema("minuteColor", R.string.wallpaper_param_minute_color, ParamType.COLOR, "#FFFA5A00"),
+            ParamSchema("dotSizeDp", R.string.wallpaper_param_dot_size, ParamType.NUMBER, 3.0, min = 1f, max = 8f),
+        )
+    }
+
     override fun createView(context: Context, display: Display): View {
         val p = pack.params()
+        val hourColor = p?.optString("hourColor")
+            ?.let { WallpaperColors.parse(it, 0xFFFFFFFF.toInt()) }
+            ?: 0xFFFFFFFF.toInt()
         val minuteColor = p?.optString("minuteColor")
             ?.let { WallpaperColors.parse(it, 0xFFFA5A00.toInt()) }
             ?: 0xFFFA5A00.toInt()
@@ -66,7 +89,11 @@ class PixelClockRenderer(private val pack: WallpaperPack) : WallpaperRenderer {
         return ComposeView(context).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
             setContent {
-                PixelClock(minuteColor = Color(minuteColor), dotSize = dotSize.dp)
+                PixelClock(
+                    hourColor = Color(hourColor),
+                    minuteColor = Color(minuteColor),
+                    dotSize = dotSize.dp,
+                )
             }
         }
     }
@@ -190,13 +217,16 @@ fun PixelClock(
     dotSize: Dp = 3.dp,
     gap: Dp = 1.dp,
     charGap: Dp = 3.dp,
+    hourColor: Color = Color.White,
     minuteColor: Color = Color(0xFFFA5A00),
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var hour by remember { mutableStateOf("00") }
-    var minute by remember { mutableStateOf("00") }
     val hourFmt = remember { SimpleDateFormat("HH", Locale.getDefault()) }
     val minuteFmt = remember { SimpleDateFormat("mm", Locale.getDefault()) }
+    // Initialize to the real time so the first frame is never the placeholder
+    // "00" (a recreated preview view used to flash 00 until the ticker ran).
+    var hour by remember { mutableStateOf(hourFmt.format(Date())) }
+    var minute by remember { mutableStateOf(minuteFmt.format(Date())) }
 
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -223,7 +253,7 @@ fun PixelClock(
                 dotSize = dotSize,
                 gap = gap,
                 charGap = charGap,
-                color = Color.White,
+                color = hourColor,
                 shiftLastDigit = shiftHourUnit,
             )
             Spacer(Modifier.height(10.dp))
