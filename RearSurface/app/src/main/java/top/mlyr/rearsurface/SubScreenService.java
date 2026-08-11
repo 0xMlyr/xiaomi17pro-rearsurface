@@ -39,6 +39,8 @@ public class SubScreenService extends Service {
     private static final String TAG = "SubScreenService";
     private static final String CHANNEL_ID = "rearsurface";
     private static final int NOTIFY_ID = 1;
+    private static final String CHANNEL_ID_QR = "rearsurface_qr";
+    private static final int NOTIFY_ID_QR = 2;
     private static final String PREFS_NAME = "rearsurface";
     private static final String KEY_GESTURE_ENABLED = "gesture_enabled";
     private static final String KEY_KEEP_AWAKE = "keep_awake";
@@ -212,12 +214,14 @@ public class SubScreenService extends Service {
                     // in any state and registers the session for double-click re-entry.
                     if (stateMachine != null) {
                         stateMachine.transition(new RearDisplayStateMachine.Event.BusinessStart(qrCodePage));
+                        showQrNotification();
                     }
                 }
             } else if (ACTION_QR_STOP.equals(action)) {
                 if (stateMachine != null) {
                     stateMachine.transition(RearDisplayStateMachine.Event.BusinessEnd.INSTANCE);
                 }
+                cancelQrNotification();
             }
         }
     };
@@ -233,7 +237,12 @@ public class SubScreenService extends Service {
             NotificationChannel ch = new NotificationChannel(CHANNEL_ID, "RearSurface",
                     NotificationManager.IMPORTANCE_LOW);
             ch.setDescription("Rear display dashboard");
-            getSystemService(NotificationManager.class).createNotificationChannel(ch);
+            NotificationChannel chQr = new NotificationChannel(CHANNEL_ID_QR, "QR Code",
+                    NotificationManager.IMPORTANCE_DEFAULT);
+            chQr.setDescription("QR code mirror detection");
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            nm.createNotificationChannel(ch);
+            nm.createNotificationChannel(chQr);
         }
         startForeground(NOTIFY_ID, buildNotification());
         keyguardManager = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
@@ -637,5 +646,44 @@ public class SubScreenService extends Service {
                 .setContentIntent(pi)
                 .setOngoing(true)
                 .build();
+    }
+
+    /**
+     * Shows a one-shot QR mirror notification. Fired after the QR mirror page
+     * has been pushed to the rear display (BusinessStart accepted) so the user
+     * is notified that a payment-code session is now live. Uses a dedicated
+     * channel (rearsurface_qr) so its priority is independent of the low-priority
+     * foreground-service channel.
+     */
+    private void showQrNotification() {
+        try {
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            if (nm == null) return;
+            PendingIntent pi = PendingIntent.getActivity(this, 0,
+                    new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+            Notification n = new Notification.Builder(this, CHANNEL_ID_QR)
+                    .setContentTitle(getString(R.string.qr_notify_title))
+                    .setContentText(getString(R.string.qr_notify_text))
+                    .setSmallIcon(android.R.drawable.ic_menu_camera)
+                    .setContentIntent(pi)
+                    .setAutoCancel(true)
+                    .build();
+            nm.notify(NOTIFY_ID_QR, n);
+            Log.i(TAG, "QR notification shown");
+        } catch (Throwable t) {
+            Log.w(TAG, "showQrNotification failed: " + t.getMessage());
+        }
+    }
+
+    /** Removes the QR mirror notification when the session ends. */
+    private void cancelQrNotification() {
+        try {
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            if (nm == null) return;
+            nm.cancel(NOTIFY_ID_QR);
+            Log.i(TAG, "QR notification cancelled");
+        } catch (Throwable t) {
+            Log.w(TAG, "cancelQrNotification failed: " + t.getMessage());
+        }
     }
 }

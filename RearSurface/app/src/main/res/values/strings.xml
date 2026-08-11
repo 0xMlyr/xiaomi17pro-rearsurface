@@ -66,6 +66,10 @@
     <string name="config_hook_status_title">注入状态</string>
     <string name="config_hook_status_empty">暂无状态（模块尚未上报）</string>
 
+    <!-- QR mirror notification (v11.3) -->
+    <string name="qr_notify_title">QR Code</string>
+    <string name="qr_notify_text">Displayed</string>
+
     <!-- About -->
     <string name="device_name">设备型号</string>
     <string name="android_version">系统版本</string>
