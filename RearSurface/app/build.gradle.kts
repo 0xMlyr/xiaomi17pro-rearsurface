@@ -4,13 +4,9 @@ plugins {
 }
 
 fun runGitCommand(vararg args: String): String? = runCatching {
-    ProcessBuilder(listOf("git") + args)
-        .redirectErrorStream(true)
-        .start()
-        .let { process ->
-            val output = process.inputStream.bufferedReader().readText().trim()
-            if (process.waitFor() == 0 && output.isNotBlank()) output else null
-        }
+    providers.exec {
+        commandLine("git", *args)
+    }.standardOutput.asText.get().trim().takeIf { it.isNotBlank() }
 }.getOrNull()
 
 val gitHash: String by lazy { runGitCommand("rev-parse", "--short", "HEAD") ?: "unknown" }

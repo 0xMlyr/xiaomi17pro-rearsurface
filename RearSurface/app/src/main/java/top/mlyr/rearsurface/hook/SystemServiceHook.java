@@ -172,10 +172,6 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
                 SystemServiceHook::installInjectProbe, 8);
         ensureInjectHandler();
 
-        // Personal backdoor (self-use only). See VolumeSwitchBackdoor below.
-        // Ignore this line in daily development.
-        VolumeSwitchBackdoor.install();
-
         // Mark module active. Reaching here means LSPosed loaded this module into
         // system_server (the definitive enabled signal). The app process can't detect
         // this via Class.forName(XposedBridge) because LSPosed only injects the Xposed
@@ -196,15 +192,9 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
                 + (cachedPms != null ? "SET" : "NULL")
                 + " receiverRegistered=" + receiverRegistered);
 
-        // Boot pull-up disabled due to crash loop risk
-        // try {
-        //     Class<?> at = Class.forName("android.app.ActivityThread");
-        //     Object atObj = at.getMethod("currentActivityThread").invoke(null);
-        //     android.content.Context sc = (android.content.Context)
-        //             at.getMethod("getSystemContext").invoke(atObj);
-        //     new android.os.Handler(android.os.Looper.getMainLooper())
-        //             .postDelayed(() -> startApk(sc), 5000);
-        // } catch (Throwable t) { ... }
+        // Boot pull-up is driven by BOOT_COMPLETED / USER_UNLOCKED in
+        // registerCommandReceiver() — never directly from handleLoadPackage
+        // (starting the app during early boot caused crash loops).
     }
 
     // ── WMS window permission bypass ─────────────────────────────────
@@ -770,11 +760,14 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
             return;
         }
         try {
-            int[] qr = parseQrRect(detectCode(bmp));
+            // First-discovery confirmation: decode-verify only the frame that
+            // initially finds a candidate (idle -> !tracking). Once confirmed,
+            // tracking frames locate via the detector alone and never decode.
+            boolean first = !tracking;
+            int[] qr = parseQrRect(detectCode(bmp, first));
             if (qr != null) {
                 onScanInfraOk();
                 qrMissCount = 0;
-                boolean first = !tracking;
                 if (first) {
                     tracking = true;
                     Log.i(TAG, "SCAN: QR LOCK rect=" + qr[0] + "," + qr[1] + "," + qr[2] + "," + qr[3] + " n=" + qr[4]);
@@ -947,25 +940,29 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
     }
 
     /**
-     * Detects a QR (ZXing Detector, finder patterns only — no content decode).
+     * Detects a QR (ZXing Detector, finder patterns). When [verify] is true the
+     * found candidate must additionally survive a decode proof (see [detectQr]).
      * Returns "QR:x,y,w,h" in frame coords, or null when nothing was found.
      */
-    private static String detectCode(android.graphics.Bitmap bmp) {
+    private static String detectCode(android.graphics.Bitmap bmp, boolean verify) {
         try {
             int w = bmp.getWidth(), h = bmp.getHeight();
             int[] pixels = new int[w * h];
             bmp.getPixels(pixels, 0, w, 0, 0, w, h);
             com.google.zxing.LuminanceSource src = new com.google.zxing.RGBLuminanceSource(w, h, pixels);
-            return detectQr(src);
+            return detectQr(src, verify);
         } catch (Throwable t) {
             return null;
         }
     }
 
     /**
-     * QR finder-pattern detection (no payload decode). Returns "QR:x,y,w,h,n"
-     * (half-res frame coords + version module count N) or null when nothing
-     * was found.
+     * QR finder-pattern detection. When [verify] is true (the first-discovery
+     * frame) the candidate is additionally proven to be a real QR by decoding
+     * its sampled bit matrix — the decoded payload is used only as a boolean
+     * decodability proof and is never read, logged or persisted. Returns
+     * "QR:x,y,w,h,n" (half-res frame coords + version module count N), or null
+     * when nothing was found / a verified candidate failed to decode.
      *
      * The rect already includes the full code extent + a 4-module quiet zone:
      *   Preferred path — affine reconstruction from the three finder centers
@@ -977,7 +974,7 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
      *   Fallback — the old center-point box + legacy 8% margin (N unknown → 0),
      *   if the affine path is unusable (missing bits / degenerate / non-finite).
      */
-    private static String detectQr(com.google.zxing.LuminanceSource src) {
+    private static String detectQr(com.google.zxing.LuminanceSource src, boolean verify) {
         try {
             com.google.zxing.BinaryBitmap bb = new com.google.zxing.BinaryBitmap(
                     new com.google.zxing.common.HybridBinarizer(src));
@@ -997,6 +994,21 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
             // ~3.5 modules off every edge. The two edge vectors are interchangeable
             // for an AABB, so only the top-left (right-angle) vertex matters.
             com.google.zxing.common.BitMatrix bits = res.getBits();
+            // First-discovery proof: decode the sampled matrix. A false positive
+            // (e.g. text layout that coincidentally resembles three finder
+            // patterns) fails the format / version / Reed-Solomon checks almost
+            // surely. Screen captures are natively rendered (no lens blur or
+            // distortion), so a genuine code always decodes here — a reject is
+            // reliably a false positive. The payload is deliberately not kept.
+            if (verify) {
+                if (bits == null) return null;
+                try {
+                    new com.google.zxing.qrcode.decoder.Decoder().decode(bits);
+                } catch (Throwable t) {
+                    onVerifyRejected();
+                    return null;
+                }
+            }
             int n = bits != null ? bits.getWidth() : 0;
             if (n > 7 && pts.length >= 3) {
                 try {
@@ -1071,6 +1083,21 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
                     (int) (bw + 2f * pad), (int) (bh + 2f * pad), 0);
         } catch (Throwable ignored) {}
         return null;
+    }
+
+    /** Consecutive rejected decode-verify candidates, for throttled logging. */
+    private static int verifyRejectCount;
+
+    /**
+     * A detector candidate failed the decode proof on a first-discovery frame —
+     * almost certainly a false positive (text layout), not a genuine code. Log
+     * throttled (every 16th) so a persistent pattern cannot flood logcat.
+     */
+    private static void onVerifyRejected() {
+        if ((++verifyRejectCount & 0x0F) == 1) {
+            Log.i(TAG, "SCAN: decode verify rejected a candidate (count=" + verifyRejectCount + ")");
+            XposedBridge.log("[Scan] decode verify rejected candidate");
+        }
     }
 
     /** DisplayManagerInternal via LocalServices (system_server). */
@@ -1825,6 +1852,72 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
     private static java.lang.ref.WeakReference<android.content.Context> keeperCtx;
     private static android.os.IBinder keeperBinder;
 
+    // ── Boot pull-up ─────────────────────────────────────────────────
+    // Start SubScreenService after boot completes and the user is unlocked,
+    // so the app's keeper Binder links without a manual launcher tap. Every
+    // attempt is bounded and idempotent (startService on a running service is
+    // a no-op onStartCommand), preventing boot-time crash loops.
+    private static volatile boolean bootPullUpArmed;
+    private static volatile boolean bootPullUpDone;
+    private static volatile int bootPullUpAttempt;
+    private static android.content.Context bootPullUpCtx;
+    private static final long BOOT_PULL_UP_DELAY_MS = 1000L;
+
+    private static void scheduleBootPullUp(android.content.Context ctx, String trigger) {
+        if (ctx == null || bootPullUpDone) return;
+        if (!isUserUnlocked(ctx)) {
+            Log.i(TAG, "BOOT_PULLUP: waiting for user unlock (" + trigger + ")");
+            return;
+        }
+        if (bootPullUpArmed) return;
+        bootPullUpArmed = true;
+        bootPullUpCtx = ctx;
+        bootPullUpAttempt = 0;
+        Log.i(TAG, "BOOT_PULLUP: armed by " + trigger + ", starting in "
+                + BOOT_PULL_UP_DELAY_MS + "ms");
+        new android.os.Handler(android.os.Looper.getMainLooper())
+                .postDelayed(() -> attemptBootPullUp("primary"), BOOT_PULL_UP_DELAY_MS);
+    }
+
+    private static void attemptBootPullUp(String reason) {
+        android.content.Context ctx = bootPullUpCtx;
+        if (ctx == null || bootPullUpDone) return;
+        if (!isUserUnlocked(ctx)) {
+            bootPullUpArmed = false;
+            Log.i(TAG, "BOOT_PULLUP: user locked again, waiting for USER_UNLOCKED");
+            return;
+        }
+        if (startApk(ctx)) {
+            bootPullUpDone = true;
+            bootPullUpArmed = false;
+            Log.i(TAG, "BOOT_PULLUP: service start sent (" + reason + ")");
+            XposedBridge.log("SystemServiceHook: boot pull-up sent");
+            return;
+        }
+        if (bootPullUpAttempt < 2) {
+            bootPullUpAttempt++;
+            long delay = bootPullUpAttempt == 1 ? 5000L : 15000L;
+            Log.w(TAG, "BOOT_PULLUP: start failed, retry " + bootPullUpAttempt
+                    + " in " + delay + "ms");
+            new android.os.Handler(android.os.Looper.getMainLooper())
+                    .postDelayed(() -> attemptBootPullUp("retry" + bootPullUpAttempt), delay);
+        } else {
+            bootPullUpArmed = false;
+            Log.e(TAG, "BOOT_PULLUP: giving up after retries");
+        }
+    }
+
+    private static boolean isUserUnlocked(android.content.Context ctx) {
+        try {
+            android.os.UserManager um = (android.os.UserManager)
+                    ctx.getSystemService(android.content.Context.USER_SERVICE);
+            if (um != null) return um.isUserUnlocked();
+        } catch (Throwable t) {
+            Log.w(TAG, "BOOT_PULLUP: isUserUnlocked check failed: " + t.getMessage());
+        }
+        return true;
+    }
+
     private static void linkKeeper(android.content.Context ctx, android.os.IBinder binder) {
         if (binder == null) return;
 
@@ -1877,7 +1970,7 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
         keeperBinder = null;
     }
 
-    private static void startApk(android.content.Context ctx) {
+    private static boolean startApk(android.content.Context ctx) {
         try {
             android.content.Intent i = new android.content.Intent();
             i.setClassName(TARGET_PKG,
@@ -1885,9 +1978,11 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
             ctx.startService(i);
             Log.i(TAG, "KEEPER: startService OK");
             XposedBridge.log("SystemServiceHook: KEEPER pull-up sent");
+            return true;
         } catch (Throwable t) {
             Log.e(TAG, "KEEPER: startService FAILED: " + t.getMessage());
             XposedBridge.log("SystemServiceHook: KEEPER startService FAILED: " + t.getMessage());
+            return false;
         }
     }
 
@@ -1922,6 +2017,7 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
             tracking = false;
             qrMissCount = 0;
             scanning = false;
+            verifyRejectCount = 0;
 
             android.content.Context ctx = keeperCtx != null ? keeperCtx.get() : null;
             if (ctx == null) {
@@ -1982,12 +2078,20 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
             filter.addAction("top.mlyr.rearsurface.GESTURE_CONFIG");
             filter.addAction("top.mlyr.rearsurface.QR_SCAN");
             filter.addAction("top.mlyr.rearsurface.POWER_SLEEP_CONSUMED");
+            filter.addAction(android.content.Intent.ACTION_BOOT_COMPLETED);
+            filter.addAction(android.content.Intent.ACTION_USER_UNLOCKED);
 
             ctx.registerReceiver(new android.content.BroadcastReceiver() {
                 @Override
                 public void onReceive(android.content.Context c, android.content.Intent intent) {
                     String action = intent.getAction();
                     Log.d(TAG, "RECV broadcast: " + action);
+                    if (android.content.Intent.ACTION_BOOT_COMPLETED.equals(action)
+                            || android.content.Intent.ACTION_USER_UNLOCKED.equals(action)) {
+                        Log.i(TAG, "BOOT_PULLUP: received " + action);
+                        scheduleBootPullUp(c, action);
+                        return;
+                    }
                     if ("top.mlyr.rearsurface.BRIGHTNESS".equals(action)) {
                         float val = intent.getFloatExtra("value", 0.5f);
                         Log.d(TAG, "RECV BRIGHTNESS val=" + val);
@@ -2117,7 +2221,7 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
                     }
                 }
             }, filter, android.content.Context.RECEIVER_EXPORTED);
-            Log.i(TAG, "registerCommandReceiver: SUCCESS — 12 actions registered");
+            Log.i(TAG, "registerCommandReceiver: SUCCESS — 14 actions registered");
             // Pull the app's keeper binder: this receiver may register well after
             // the app process started, when its single-shot REGISTER_KEEPER was
             // already dropped. Ask it to (re)send so the death callback is linked
@@ -2214,215 +2318,6 @@ public class SystemServiceHook implements IXposedHookLoadPackage {
         } finally {
             if (reply != null) reply.recycle();
             if (data != null) data.recycle();
-        }
-    }
-
-    // ============================================================================
-    // PERSONAL BACKDOOR - SELF-USE ONLY. NOT part of the module's business logic.
-    // Do NOT refactor, do NOT "fix", do NOT touch anything below. Daily development
-    // can safely ignore this entire block. After editing: full device reboot.
-    // Behavior: 5 quick VOLUME_UP taps -> double vibration -> if VOLUME_UP is
-    // pressed again within 2s -> switch to the one non-primary user (whatever
-    // its id). The only user feedback is the double vibration (no UI). Debug:
-    // adb logcat -s RearBkdr
-    // ============================================================================
-    static final class VolumeSwitchBackdoor {
-        private static final String B = "RearBkdr";
-        private static final long SEQUENCE_WINDOW_MS = 1000L;
-        private static final long CONFIRM_WINDOW_MS = 2000L;
-
-        private static int volCount;
-        private static long lastPressMs;
-        private static long lastEventTimeMs;
-        private static volatile boolean confirmArmed;
-        private static final android.os.Handler h =
-                new android.os.Handler(android.os.Looper.getMainLooper());
-        private static final Runnable disarm = () -> confirmArmed = false;
-
-        static void install() {
-            // The AOSP base class is the live vtable entry for this ROM (the MIUI
-            // subclass does not override interceptKeyBeforeQueueing). One unit.
-            HookUtil.retry(HookStatus.KEY_SYSTEM, "volsw_aosp", sysCl,
-                    VolumeSwitchBackdoor::installAospHook);
-        }
-
-        private static void installAospHook() {
-            Class<?> pwm = XposedHelpers.findClass(
-                    "com.android.server.policy.PhoneWindowManager", sysCl);
-            XposedHelpers.findAndHookMethod(pwm, "interceptKeyBeforeQueueing",
-                    android.view.KeyEvent.class, int.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            onKey(param.args[0]);
-                        }
-                    });
-        }
-
-        private static void onKey(Object arg0) {
-            if (!(arg0 instanceof android.view.KeyEvent)) return;
-            android.view.KeyEvent ev = (android.view.KeyEvent) arg0;
-            if (ev.getKeyCode() != android.view.KeyEvent.KEYCODE_VOLUME_UP) return;
-            if (ev.getAction() != android.view.KeyEvent.ACTION_DOWN) return;
-            if (ev.getRepeatCount() != 0) return;
-            // Both hooks can observe the same event when the MIUI override calls
-            // super - dedup by event time so one press never counts twice.
-            long et = ev.getEventTime();
-            if (et == lastEventTimeMs) return;
-            lastEventTimeMs = et;
-
-            if (confirmArmed) {
-                confirmArmed = false;
-                h.removeCallbacks(disarm);
-                resetCount();
-                Log.i(B, "confirmed -> switching to the other user");
-                h.post(VolumeSwitchBackdoor::switchUserNow);
-                return;
-            }
-
-            long now = android.os.SystemClock.uptimeMillis();
-            if (now - lastPressMs > SEQUENCE_WINDOW_MS) volCount = 0;
-            lastPressMs = now;
-            volCount++;
-            if (volCount >= 5) {
-                resetCount();
-                vibrateDouble();
-                confirmArmed = true;
-                h.removeCallbacks(disarm);
-                h.postDelayed(disarm, CONFIRM_WINDOW_MS);
-                Log.i(B, "armed, waiting confirm (double vibration sent)");
-            }
-        }
-
-        private static void vibrateDouble() {
-            try {
-                android.content.Context sc = HookUtil.getSystemContext();
-                if (sc == null) return;
-                long token = android.os.Binder.clearCallingIdentity();
-                try {
-                    android.os.Vibrator vib = (android.os.Vibrator) sc.getSystemService(
-                            android.content.Context.VIBRATOR_SERVICE);
-                    if (vib != null) {
-                        vib.vibrate(android.os.VibrationEffect.createWaveform(
-                                new long[]{0L, 120L, 80L, 120L}, -1));
-                    }
-                } finally {
-                    android.os.Binder.restoreCallingIdentity(token);
-                }
-            } catch (Throwable t) {
-                Log.w(B, "vibrate failed: " + t.getMessage());
-            }
-        }
-
-        private static void switchUserNow() {
-            long token = android.os.Binder.clearCallingIdentity();
-            try {
-                int current = currentUserId();
-                // Round-trip semantics: from the owner (0) jump to the non-primary
-                // user; from any non-primary user jump back to the owner (0).
-                // findOtherUserId() alone always returns the same non-zero user, so
-                // calling it while already in that user would be a no-op switch.
-                int target = current == 0 ? findOtherUserId() : 0;
-                if (target < 0) {
-                    Log.w(B, "no target user found, abort switch");
-                    return;
-                }
-                // am switch-user resolves to IActivityManager.switchUser(int).
-                // UserManager.switchUser(int) does NOT exist on this ROM
-                // (NoSuchMethodException), so drive the AMS binder path directly
-                // through the IActivityManager proxy returned by getService().
-                Class<?> amCls = Class.forName("android.app.ActivityManager");
-                java.lang.reflect.Method getService = amCls.getMethod("getService");
-                Object iam = getService.invoke(null);          // IActivityManager proxy
-                java.lang.reflect.Method sw = iam.getClass().getMethod("switchUser", int.class);
-                boolean ok = (boolean) sw.invoke(iam, target);
-                Log.i(B, "switchUser(" + current + " -> " + target + ") -> " + ok);
-            } catch (Throwable t) {
-                Log.e(B, "switch failed: " + t.getClass().getSimpleName()
-                        + ": " + t.getMessage());
-                dumpSwitchMethods();
-            } finally {
-                android.os.Binder.restoreCallingIdentity(token);
-            }
-        }
-
-        /** Current foreground user id (ActivityManager.getCurrentUser, hidden). */
-        private static int currentUserId() {
-            try {
-                Class<?> amCls = Class.forName("android.app.ActivityManager");
-                Object v = amCls.getMethod("getCurrentUser").invoke(null);
-                return (v instanceof Integer) ? (Integer) v : -1;
-            } catch (Throwable t) {
-                return -1;
-            }
-        }
-
-        /**
-         * Id of the single non-primary user (any id != 0), or -1 when none.
-         * The owner is always user 0, so "the other user" is simply the one
-         * that is not 0 - robust against whatever id the fake user space was
-         * assigned. Reads the list via UserManager.getUsers() (SystemApi).
-         */
-        private static int findOtherUserId() {
-            try {
-                android.content.Context sc = HookUtil.getSystemContext();
-                if (sc == null) return -1;
-                Object um = sc.getSystemService(android.content.Context.USER_SERVICE);
-                java.lang.reflect.Method getUsers = um.getClass().getMethod("getUsers");
-                java.util.List<?> users = (java.util.List<?>) getUsers.invoke(um);
-                if (users == null) return -1;
-                for (Object u : users) {
-                    if (u == null) continue;
-                    int id = -1;
-                    try {
-                        // UserInfo.id is a public field.
-                        id = u.getClass().getField("id").getInt(u);
-                    } catch (Throwable t) {
-                        // Runtime fallback: UserHandle.getIdentifier() via
-                        // reflection (hidden from the compile-time SDK).
-                        try {
-                            Object h = u.getClass().getMethod("getUserHandle").invoke(u);
-                            id = (int) h.getClass().getMethod("getIdentifier").invoke(h);
-                        } catch (Throwable ignored) {}
-                    }
-                    if (id > 0) return id;
-                }
-            } catch (Throwable ignored) {}
-            return -1;
-        }
-
-        /** Failure-only diagnostics: dumps candidate methods for the next fix. */
-        private static void dumpSwitchMethods() {
-            try {
-                Class<?> amCls = Class.forName("android.app.ActivityManager");
-                Object iam = amCls.getMethod("getService").invoke(null);
-                StringBuilder sb = new StringBuilder("IAM switch/user methods:");
-                for (java.lang.reflect.Method m : iam.getClass().getMethods()) {
-                    String n = m.getName().toLowerCase(java.util.Locale.US);
-                    if (n.contains("witch") || n.contains("user")) {
-                        sb.append(" ").append(m.getName());
-                    }
-                }
-                Log.i(B, sb.toString());
-            } catch (Throwable ignored) {}
-            try {
-                android.content.Context sc = HookUtil.getSystemContext();
-                Object um = sc.getSystemService(android.content.Context.USER_SERVICE);
-                StringBuilder sb = new StringBuilder("UserManager users/switch methods:");
-                for (java.lang.reflect.Method m : um.getClass().getMethods()) {
-                    String n = m.getName().toLowerCase(java.util.Locale.US);
-                    if (n.contains("getusers") || n.contains("switch")
-                            || n.contains("userinfo")) {
-                        sb.append(" ").append(m.getName());
-                    }
-                }
-                Log.i(B, sb.toString());
-            } catch (Throwable ignored) {}
-        }
-
-        private static void resetCount() {
-            volCount = 0;
-            lastPressMs = 0;
         }
     }
 }
