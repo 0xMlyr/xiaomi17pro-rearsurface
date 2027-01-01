@@ -27,3 +27,25 @@
 ## 备注
 
 - `SystemServiceHook.java` 中另有一处**历史遗留未提交**改动（QR 首次发现时解码验证：`detectCode/detectQr` 增加 `verify` 参数、`verifyRejectCount` 计数），与本次工作无关，仍保留在工作区。
+
+
+## 关键逆向发现
+
+- Xiaomi 17 Pro 背屏 Display #1 的 flags 值 0x418B：PRESENTATION(8) + TRUSTED(128) + OWN_DISPLAY_GROUP(256) + ROTATES_WITH_CONTENT(16384)。未使用 Android 16 原生定义的 FLAG_REAR (0x2000)
+- 背屏拥有独立 PowerGroup (groupId=1)，与主屏 (groupId=0) 在 PMS 层完全隔离
+- 双击 WAKE 与双击 SLEEP 走两条不同输入管线：WAKE 为 KeyEvent 经 PhoneWindowManagerStubImpl → DTM，SLEEP 为 MotionEvent 经 MiuiSubscreenDoubleTapGesture → PMS
+- 系统超时、电源键、双击三种熄屏路径互不重叠，仅在 Handler Sandman 收束到 sleepPowerGroupLocked
+- WindowManagerServiceStub 为实现 `@MiuiStubHead` 的 vendor 扩展，实现类在运行时从外部 jar 动态加载
+
+---
+
+## 已知局限
+
+| 局限 | 原因 |
+|---|---|
+| 电源键强制息屏无法阻止 | 需 SleepToken + DreamService + platform 签名 |
+| AOD 真息屏显示不可行 | 已探索 6 条路径，均触达权限/框架壁垒 |
+| 应用安装后首次需手动打开 | Android stopped state 机制 |
+| PMS 实例捕获依赖首次背屏事件 | handleDualScreenCoverEvent 触发前 power 控制失效（窗口极短） |
+
+---
