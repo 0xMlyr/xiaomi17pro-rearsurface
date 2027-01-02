@@ -1,7 +1,7 @@
 # RearSurface
 Xiaomi 17 Pro 背屏控制模块。
 
-基于 LSPosed，将 Xiaomi 17 Pro 的背屏从官方生态中解放出来，进而通过二次开发实现自定义功能。
+这是一个 LSPosed 模块，将 Xiaomi 17 Pro 的背屏从官方生态中解放出来，进而通过二次开发实现自定义功能。
 
 本模块全部代码由 AI （deepseek-v4-pro）完成，AI 还撰写了大量开发日志（位于 `docs` 文件夹内，对人类可读性较低），喂给 AI 将有助于二次开发。
 
@@ -160,3 +160,5 @@ RearSurface/app/src/main/java/top/mlyr/rearsurface/
     └── overlaypage/
         └── Charging.kt             ← Rive 充电动画
 ```
+
+👾
